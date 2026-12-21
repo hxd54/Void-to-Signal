@@ -1,0 +1,221 @@
+@import "tailwindcss";
+
+:root {
+  --bg-void: #050507;
+  --bg-lit: #0B0D12;
+  --surface-node: rgba(17, 21, 30, 0.85);
+  --border-dim: rgba(148, 163, 184, 0.14);
+  --border-active: rgba(56, 189, 248, 0.55);
+  --text-primary: #F1F5F9;
+  --text-void: rgba(148, 163, 184, 0.22);
+  --text-muted: #94A3B8;
+  --signal-cyan: #38BDF8;
+  --signal-emerald: #34D399;
+  --signal-amber: #FBBF24;
+  --signal-violet: #A78BFA;
+  --signal-rose: #FB7185;
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-void);
+    color: var(--text-primary);
+    font-family: var(--font-display);
+    overflow: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-signal {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.signal-grid-bg {
+  background-color: var(--bg-lit);
+  background-image:
+    radial-gradient(rgba(148, 163, 184, 0.11) 1px, transparent 1px),
+    linear-gradient(to right, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px, 96px 96px, 96px 96px;
+}
+
+.void-grid-subtle {
+  background-image: radial-gradient(rgba(56, 189, 248, 0.09) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.glass-panel {
+  background: rgba(11, 13, 18, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-dim);
+}
+
+.ignite-btn {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(56, 189, 248, 0.1));
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 28px rgba(56, 189, 248, 0.22), inset 0 1px 0 rgba(224, 242, 254, 0.22);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ignite-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.3), rgba(56, 189, 248, 0.16));
+  box-shadow: 0 0 36px rgba(56, 189, 248, 0.36), inset 0 1px 0 rgba(224, 242, 254, 0.35);
+}
+
+.ignite-btn:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.signal-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.signal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.signal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+.signal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+@keyframes scannerPulse {
+  0% {
+    transform: scale(0.65);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes edgePulse {
+  0% {
+    stroke-dashoffset: 24;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes drawerInRight {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes toastRise {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes nodeReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes edgeDraw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes headingRise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.animate-scanner-pulse {
+  animation: scannerPulse 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-drawer-in {
+  animation: drawerInRight 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-toast-rise {
+  animation: toastRise 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-node-reveal {
+  animation: nodeReveal 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-edge-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: edgeDraw 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-heading-rise {
+  animation: headingRise 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scanner-pulse,
+  .animate-drawer-in,
+  .animate-toast-rise,
+  .animate-node-reveal,
+  .animate-edge-draw,
+  .animate-heading-rise {
+    animation: none !important;
+    stroke-dasharray: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+  .ignite-btn {
+    transition: none !important;
+  }
+}

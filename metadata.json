@@ -1,0 +1,6 @@
+{
+  "name": "Void → Signal",
+  "description": "Interactive spatial brain-dump organizer by HXD. Sweep a glowing flashlight across scattered thoughts, then ignite them into a wired constellation of clusters and actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
