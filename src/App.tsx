@@ -1,26 +1,58 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, ShieldCheck, Sparkles, Target, X } from 'lucide-react';
 import {
+  Check,
+  Pause,
+  Play,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  Timer,
+  X,
+} from 'lucide-react';
+import {
+  KIND_CODE_MAP,
   KIND_COLOR_MAP,
   KIND_LABEL_MAP,
   MAX_NODES,
   SIGNAL_KINDS,
+  createDefaultRoutineConfig,
+  getTodayDateKey,
+  isRoutineDueToday,
+  type ChecklistItem,
+  type EffortEstimate,
   type EngineName,
+  type RoutineConfig,
+  type SignalEdge,
   type SignalGraph,
   type SignalKind,
   type SignalNode,
   type SynthesizeResponse,
 } from '../shared/schema';
 import { IntroScreen } from './components/IntroScreen';
-import { TopBar } from './components/TopBar';
-import { VoidCanvas, type IgnitionOrigin } from './components/VoidCanvas';
+import { TopBar, type WorkspaceViewMode } from './components/TopBar';
 import {
-  SignalGraph as SignalGraphView,
+  UnifiedStage,
   computeRadialClusterLayout,
-} from './components/SignalGraph';
+  type IgnitionOrigin,
+  type RippleTrigger,
+} from './components/UnifiedStage';
 import { InspectorPanel } from './components/InspectorPanel';
+import { LedgerView } from './components/LedgerView';
 import { ExportDrawer } from './components/ExportDrawer';
+import { MapsDrawer } from './components/MapsDrawer';
+import { ShortcutsOverlay } from './components/ShortcutsOverlay';
 import { VoiceInputButton } from './components/VoiceInputButton';
+import {
+  addEdgeSafe,
+  autoPrioritizeByLinks,
+  ensureClusterForKind,
+  pruneEmptyClusters,
+  removeEdgeById,
+  reverseEdgeById,
+  rewireEdgeEndpoint,
+  updateEdgeById,
+} from './utils/graphOps';
 import {
   CLUSTER_TITLES,
   clusterLocally,
@@ -28,21 +60,42 @@ import {
 } from './utils/localClusterer';
 import {
   DEFAULT_BRAIN_DUMP,
+  deleteSavedMap,
   getCachedEntry,
+  loadSavedMaps,
   loadWorkspace,
+  renameSavedMap,
   saveCachedEntry,
   saveWorkspace,
   sha256Hex,
   updateCachedCompletedActions,
+  upsertSavedMap,
   type NodePosition,
+  type SavedMapRecord,
 } from './utils/storage';
 import { decodeShareLinkFromHash } from './utils/shareLink';
 import { playIgnitionChime, playSoftPulse } from './utils/audio';
 
 type AppPhase = 'INTRO' | 'SWEEP' | 'IGNITION' | 'SIGNAL';
 
+interface UndoSnapshot {
+  graph: SignalGraph;
+  positions: Record<string, NodePosition>;
+  completedActionIds: string[];
+  rawText: string;
+}
+
 const API_COOLDOWN_MS = 8000;
-const CHOREOGRAPHY_MIN_MS = 920;
+const CHOREOGRAPHY_MIN_MS = 280;
+const MAX_UNDO_STACK = 30;
+const FOCUS_15_TOTAL_SEC = 15 * 60;
+
+function formatTimer(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
@@ -65,21 +118,30 @@ export default function App() {
   const bootState = useMemo(() => {
     const shared =
       typeof window !== 'undefined' ? decodeShareLinkFromHash(window.location.hash) : null;
+    const workspace = loadWorkspace();
+    const savedMaps = loadSavedMaps();
     if (shared) {
       return {
         initialPhase: 'SIGNAL' as AppPhase,
         shared,
-        workspace: loadWorkspace(),
+        workspace,
+        savedMaps,
       };
     }
     return {
       initialPhase: 'INTRO' as AppPhase,
       shared: null,
-      workspace: loadWorkspace(),
+      workspace,
+      savedMaps,
     };
   }, []);
 
   const [phase, setPhase] = useState<AppPhase>(bootState.initialPhase);
+  const [activeMapId, setActiveMapId] = useState<string | null>(
+    bootState.shared ? null : (bootState.workspace?.activeMapId ?? null)
+  );
+  const [savedMaps, setSavedMaps] = useState<SavedMapRecord[]>(bootState.savedMaps);
+
   // Start Intro input empty on first visit so users never have to delete sample text.
   const [rawText, setRawText] = useState<string>(
     bootState.shared
@@ -115,18 +177,41 @@ export default function App() {
   );
 
   const [floodlight, setFloodlight] = useState(false);
+  const [chaosView, setChaosView] = useState(false);
   const [localOnly, setLocalOnly] = useState<boolean>(bootState.workspace?.localOnly ?? false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(
     bootState.workspace?.audioEnabled ?? false
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('FIELD');
   const [exportOpen, setExportOpen] = useState(false);
+  const [mapsOpen, setMapsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [linkMode, setLinkMode] = useState(false);
+  const [linkSourceId, setLinkSourceId] = useState<string | null>(null);
+  const [showEdgeLabels, setShowEdgeLabels] = useState(false);
+  const [autoEditNodeId, setAutoEditNodeId] = useState<string | null>(null);
+  const [focusLinkSearchSeq, setFocusLinkSearchSeq] = useState(0);
+  const [focusCameraRequest, setFocusCameraRequest] = useState<{ nodeId: string; seq: number } | null>(null);
   const [filter, setFilter] = useState<string>('all');
   const [focusTop3, setFocusTop3] = useState(false);
   const [ignitionOrigin, setIgnitionOrigin] = useState<IgnitionOrigin>({ x: 640, y: 360 });
   const [toast, setToast] = useState<string | null>(null);
+  const [rippleTrigger, setRippleTrigger] = useState<RippleTrigger | null>(null);
+
+  // Focus 15m countdown state
+  const [focus15NodeId, setFocus15NodeId] = useState<string | null>(null);
+  const [focus15RemainingSec, setFocus15RemainingSec] = useState<number>(FOCUS_15_TOTAL_SEC);
+  const [focus15Paused, setFocus15Paused] = useState(false);
+
+  // Full in-memory Undo / Redo history stack
+  const undoStackRef = useRef<UndoSnapshot[]>([]);
+  const redoStackRef = useRef<UndoSnapshot[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
 
   // Floating "+ Add" quick bar state in SIGNAL view
   const [quickAddOpen, setQuickAddOpen] = useState(false);
@@ -137,12 +222,95 @@ export default function App() {
 
   const lastApiCallRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rippleSeqRef = useRef(0);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 4200);
   }, []);
+
+  const emitRipple = useCallback((nodeId: string) => {
+    rippleSeqRef.current += 1;
+    setRippleTrigger({ nodeId, seq: rippleSeqRef.current });
+  }, []);
+
+  const pushUndoSnapshot = useCallback(
+    (snapGraph?: SignalGraph | null, snapPositions?: Record<string, NodePosition>) => {
+      const g = snapGraph ?? graph;
+      if (!g) return;
+      const snapshot: UndoSnapshot = {
+        graph: g,
+        positions: { ...(snapPositions ?? positions) },
+        completedActionIds: Array.from(completedActionIds),
+        rawText,
+      };
+      undoStackRef.current = [...undoStackRef.current.slice(-(MAX_UNDO_STACK - 1)), snapshot];
+      redoStackRef.current = [];
+      setCanUndo(true);
+      setCanRedo(false);
+    },
+    [graph, positions, completedActionIds, rawText]
+  );
+
+  const syncShelfRecord = useCallback(
+    (
+      nextId: string,
+      nextGraph: SignalGraph,
+      nextRawText: string,
+      nextHash: string | null,
+      nextEngine: EngineName,
+      nextPositions: Record<string, NodePosition>,
+      nextCompleted: string[]
+    ) => {
+      const existing = loadSavedMaps().find((item) => item.id === nextId);
+      const record: SavedMapRecord = {
+        id: nextId,
+        title: existing?.title ?? nextGraph.title,
+        rawText: nextRawText,
+        hash: nextHash,
+        graph: { ...nextGraph, title: existing?.title ?? nextGraph.title },
+        engine: nextEngine,
+        positions: nextPositions,
+        completedActionIds: nextCompleted,
+        createdAt: existing?.createdAt ?? Date.now(),
+        updatedAt: Date.now(),
+      };
+      setSavedMaps(upsertSavedMap(record));
+    },
+    []
+  );
+
+  const persistGraphEdits = useCallback(
+    (
+      nextGraph: SignalGraph,
+      nextPositions: Record<string, NodePosition>,
+      nextCompletedIds: string[],
+      nextRawText = rawText
+    ) => {
+      if (graphHash) {
+        saveCachedEntry({
+          hash: graphHash,
+          graph: nextGraph,
+          engine,
+          completedActionIds: nextCompletedIds,
+          createdAt: Date.now(),
+        });
+      }
+      if (activeMapId) {
+        syncShelfRecord(
+          activeMapId,
+          nextGraph,
+          nextRawText,
+          graphHash,
+          engine,
+          nextPositions,
+          nextCompletedIds
+        );
+      }
+    },
+    [graphHash, engine, rawText, activeMapId, syncShelfRecord]
+  );
 
   useEffect(() => {
     if (bootState.shared) {
@@ -184,6 +352,7 @@ export default function App() {
   // Persist workspace automatically in localStorage.
   useEffect(() => {
     saveWorkspace({
+      activeMapId,
       rawText,
       hash: graphHash,
       graph,
@@ -194,61 +363,314 @@ export default function App() {
       audioEnabled,
       updatedAt: Date.now(),
     });
-  }, [rawText, graphHash, graph, engine, positions, completedActionIds, localOnly, audioEnabled]);
+  }, [
+    activeMapId,
+    rawText,
+    graphHash,
+    graph,
+    engine,
+    positions,
+    completedActionIds,
+    localOnly,
+    audioEnabled,
+  ]);
 
-  // Keyboard shortcuts: F toggles Fullscreen (never hijacks Ctrl/Cmd+F), L toggles Floodlight in SWEEP.
+  const handleUndo = useCallback(() => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) {
+      setCanUndo(false);
+      return;
+    }
+    if (graph) {
+      redoStackRef.current.push({
+        graph,
+        positions: { ...positions },
+        completedActionIds: Array.from(completedActionIds),
+        rawText,
+      });
+      setCanRedo(true);
+    }
+    setCanUndo(undoStackRef.current.length > 0);
+    setGraph(prev.graph);
+    setPositions(prev.positions);
+    setCompletedActionIds(new Set(prev.completedActionIds));
+    setRawText(prev.rawText);
+    if (selectedNodeId && !prev.graph.nodes.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(null);
+    }
+    if (selectedEdgeId && !prev.graph.edges.some((e) => e.id === selectedEdgeId)) {
+      setSelectedEdgeId(null);
+    }
+    persistGraphEdits(prev.graph, prev.positions, prev.completedActionIds, prev.rawText);
+    showToast('Undid last change');
+  }, [graph, positions, completedActionIds, rawText, selectedNodeId, selectedEdgeId, persistGraphEdits, showToast]);
+
+  const handleRedo = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) {
+      setCanRedo(false);
+      return;
+    }
+    if (graph) {
+      undoStackRef.current.push({
+        graph,
+        positions: { ...positions },
+        completedActionIds: Array.from(completedActionIds),
+        rawText,
+      });
+      setCanUndo(true);
+    }
+    setCanRedo(redoStackRef.current.length > 0);
+    setGraph(next.graph);
+    setPositions(next.positions);
+    setCompletedActionIds(new Set(next.completedActionIds));
+    setRawText(next.rawText);
+    persistGraphEdits(next.graph, next.positions, next.completedActionIds, next.rawText);
+    showToast('Redid change');
+  }, [graph, positions, completedActionIds, rawText, persistGraphEdits, showToast]);
+
+  // Complete an action node (used by Focus 15m finish and checkbox).
+  const handleCompleteFocus15 = useCallback(() => {
+    if (!focus15NodeId || !graph) {
+      setFocus15NodeId(null);
+      return;
+    }
+    const targetId = focus15NodeId;
+    pushUndoSnapshot();
+    const next = new Set(completedActionIds);
+    next.add(targetId);
+    const nextArr = Array.from(next);
+    setCompletedActionIds(next);
+    if (graphHash) {
+      updateCachedCompletedActions(graphHash, nextArr);
+    }
+    persistGraphEdits(graph, positions, nextArr);
+    setFocus15NodeId(null);
+    setFocus15Paused(false);
+    setFocus15RemainingSec(FOCUS_15_TOTAL_SEC);
+    emitRipple(targetId);
+    playIgnitionChime(audioEnabled);
+    showToast('Action cleared! Nice focus.');
+  }, [
+    focus15NodeId,
+    graph,
+    positions,
+    completedActionIds,
+    graphHash,
+    audioEnabled,
+    pushUndoSnapshot,
+    persistGraphEdits,
+    emitRipple,
+    showToast,
+  ]);
+
+  // Focus 15m 1-second tick.
+  useEffect(() => {
+    if (!focus15NodeId || focus15Paused) return;
+    const timer = window.setInterval(() => {
+      setFocus15RemainingSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [focus15NodeId, focus15Paused]);
+
+  useEffect(() => {
+    if (focus15NodeId && focus15RemainingSec === 0) {
+      handleCompleteFocus15();
+    }
+  }, [focus15NodeId, focus15RemainingSec, handleCompleteFocus15]);
+
+  // Deferred keyboard shortcuts effect (declared below mutation callbacks via refs).
+  const keyActionsRef = useRef({
+    deleteNode: (_id: string) => {},
+    removeEdge: (_id: string) => {},
+  });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const isEditable =
         tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || target?.isContentEditable;
       if (isEditable) return;
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        if (phase === 'SIGNAL') {
+          if (e.shiftKey) {
+            if (redoStackRef.current.length > 0) {
+              e.preventDefault();
+              handleRedo();
+            }
+          } else if (undoStackRef.current.length > 0) {
+            e.preventDefault();
+            handleUndo();
+          }
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        if (phase === 'SIGNAL' && redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
       const key = e.key.toLowerCase();
-      if (key === 'f') {
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+      } else if (key === 'f') {
         e.preventDefault();
         void handleToggleFullscreen();
-      } else if (key === 'l' && phase === 'SWEEP') {
+      } else if (key === 'v' && phase === 'SIGNAL') {
+        e.preventDefault();
+        setViewMode((prev) => (prev === 'FIELD' ? 'LEDGER' : 'FIELD'));
+      } else if (key === 'c' && phase === 'SIGNAL' && viewMode === 'FIELD' && !chaosView) {
+        e.preventDefault();
+        setLinkMode((prev) => {
+          const next = !prev;
+          setLinkSourceId(null);
+          if (next) showToast('Link mode ON — click source then target (Shift = multi)');
+          return next;
+        });
+      } else if (key === 'l' && (phase === 'SWEEP' || (phase === 'SIGNAL' && chaosView))) {
         e.preventDefault();
         setFloodlight((prev) => !prev);
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        phase === 'SIGNAL' &&
+        viewMode === 'FIELD' &&
+        !chaosView
+      ) {
+        if (selectedEdgeId) {
+          e.preventDefault();
+          keyActionsRef.current.removeEdge(selectedEdgeId);
+          setSelectedEdgeId(null);
+        } else if (selectedNodeId) {
+          e.preventDefault();
+          keyActionsRef.current.deleteNode(selectedNodeId);
+        }
+      } else if (key === 'escape') {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (linkMode) {
+          setLinkMode(false);
+          setLinkSourceId(null);
+        } else if (selectedEdgeId) {
+          setSelectedEdgeId(null);
+        } else if (focus15NodeId) {
+          setFocus15NodeId(null);
+        } else if (selectedNodeId) {
+          setSelectedNodeId(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, handleToggleFullscreen]);
+  }, [
+    phase,
+    viewMode,
+    chaosView,
+    focus15NodeId,
+    linkMode,
+    selectedEdgeId,
+    selectedNodeId,
+    shortcutsOpen,
+    handleUndo,
+    handleRedo,
+    handleToggleFullscreen,
+    showToast,
+  ]);
 
   const fragments = useMemo(() => {
     const split = splitFragments(rawText);
     return split.length > 0 ? split : splitFragments(DEFAULT_BRAIN_DUMP);
   }, [rawText]);
 
+  const handlePositionsChange = useCallback(
+    (next: Record<string, NodePosition>, commitUndo = false) => {
+      if (commitUndo) {
+        pushUndoSnapshot(graph, positions);
+      }
+      setPositions(next);
+      if (commitUndo && graph && activeMapId) {
+        syncShelfRecord(
+          activeMapId,
+          graph,
+          rawText,
+          graphHash,
+          engine,
+          next,
+          Array.from(completedActionIds)
+        );
+      }
+    },
+    [
+      graph,
+      positions,
+      activeMapId,
+      rawText,
+      graphHash,
+      engine,
+      completedActionIds,
+      pushUndoSnapshot,
+      syncShelfRecord,
+    ]
+  );
+
   const handleToggleAction = useCallback(
     (nodeId: string) => {
+      pushUndoSnapshot();
       setCompletedActionIds((prev) => {
         const next = new Set(prev);
-        if (next.has(nodeId)) {
-          next.delete(nodeId);
-        } else {
+        const nowDone = !next.has(nodeId);
+        if (nowDone) {
           next.add(nodeId);
+          emitRipple(nodeId);
+        } else {
+          next.delete(nodeId);
         }
+        const nextArr = Array.from(next);
         if (graphHash) {
-          updateCachedCompletedActions(graphHash, Array.from(next));
+          updateCachedCompletedActions(graphHash, nextArr);
+        }
+        if (graph && activeMapId) {
+          syncShelfRecord(activeMapId, graph, rawText, graphHash, engine, positions, nextArr);
         }
         return next;
       });
       playSoftPulse(audioEnabled);
     },
-    [graphHash, audioEnabled]
+    [
+      graph,
+      positions,
+      activeMapId,
+      rawText,
+      graphHash,
+      engine,
+      audioEnabled,
+      pushUndoSnapshot,
+      emitRipple,
+      syncShelfRecord,
+    ]
   );
 
-  // Move any node cleanly to a different category cluster (Click-to-Retag).
   const handleRetagNode = useCallback(
     (nodeId: string, nextKind: SignalKind) => {
       if (!graph) return;
       const targetNode = graph.nodes.find((n) => n.id === nodeId);
       if (!targetNode) return;
+
+      pushUndoSnapshot();
 
       let targetCluster = graph.clusters.find((c) => c.kind === nextKind);
       const nextClusters = [...graph.clusters];
@@ -267,7 +689,14 @@ export default function App() {
 
       const nextNodes = graph.nodes.map((n) =>
         n.id === nodeId
-          ? { ...n, clusterId: targetCluster!.id, isAction: nextKind === 'action' }
+          ? {
+              ...n,
+              clusterId: targetCluster!.id,
+              isAction: nextKind === 'action',
+              ...(nextKind === 'routine' && !n.routine
+                ? { routine: createDefaultRoutineConfig() }
+                : {}),
+            }
           : n
       );
 
@@ -303,37 +732,633 @@ export default function App() {
         }
       }
 
+      const nextCompleted = new Set(completedActionIds);
+      if (nextKind !== 'action' && nextCompleted.has(nodeId)) {
+        nextCompleted.delete(nodeId);
+        setCompletedActionIds(nextCompleted);
+      }
+
       setGraph(nextGraph);
       setPositions(nextPositions);
 
-      if (nextKind !== 'action' && completedActionIds.has(nodeId)) {
-        setCompletedActionIds((prev) => {
-          const next = new Set(prev);
-          next.delete(nodeId);
-          return next;
-        });
-      }
-
-      if (filter !== 'all' && filter !== 'actions' && !usedClusterIds.has(filter)) {
+      if (filter !== 'all' && filter !== 'actions' && filter !== 'routine_due' && !usedClusterIds.has(filter)) {
         setFilter('all');
       }
 
-      if (graphHash) {
-        saveCachedEntry({
-          hash: graphHash,
-          graph: nextGraph,
-          engine,
-          completedActionIds: Array.from(completedActionIds),
-          createdAt: Date.now(),
-        });
-      }
+      persistGraphEdits(nextGraph, nextPositions, Array.from(nextCompleted));
       playSoftPulse(audioEnabled);
       showToast(`Moved to ${CLUSTER_TITLES[nextKind]}`);
     },
-    [graph, positions, completedActionIds, filter, graphHash, engine, audioEnabled, showToast]
+    [
+      graph,
+      positions,
+      completedActionIds,
+      filter,
+      audioEnabled,
+      pushUndoSnapshot,
+      persistGraphEdits,
+      showToast,
+    ]
   );
 
-  // Append a new live thought directly onto the constellation with zero API calls.
+  const handleEditNode = useCallback(
+    (nodeId: string, nextLabel: string, nextDetail: string, nextNotes?: string) => {
+      if (!graph) return;
+      const existing = graph.nodes.find((n) => n.id === nodeId);
+      if (!existing) return;
+      if (
+        existing.label === nextLabel &&
+        existing.detail === nextDetail &&
+        (existing.notes ?? undefined) === nextNotes
+      ) {
+        return;
+      }
+
+      pushUndoSnapshot();
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                label: nextLabel,
+                detail: nextDetail,
+                notes: nextNotes,
+              }
+            : n
+        ),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleInlineEditNode = useCallback(
+    (nodeId: string, nextLabel: string) => {
+      if (!graph) return;
+      const existing = graph.nodes.find((n) => n.id === nodeId);
+      if (!existing || existing.label === nextLabel) return;
+      handleEditNode(
+        nodeId,
+        nextLabel.slice(0, 80),
+        existing.detail === existing.label ? nextLabel.slice(0, 220) : existing.detail,
+        existing.notes
+      );
+    },
+    [graph, handleEditNode]
+  );
+
+  const handleSetPriority = useCallback(
+    (nodeId: string, priority: 1 | 2 | 3) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) => (n.id === nodeId ? { ...n, priority } : n)),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleSetEffort = useCallback(
+    (nodeId: string, effort: EffortEstimate | undefined) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) => (n.id === nodeId ? { ...n, effort } : n)),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleUpdateChecklist = useCallback(
+    (nodeId: string, checklist: ChecklistItem[]) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) =>
+          n.id === nodeId ? { ...n, checklist: checklist.length > 0 ? checklist : undefined } : n
+        ),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleToggleRoutineToday = useCallback(
+    (nodeId: string) => {
+      if (!graph) return;
+      const node = graph.nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      pushUndoSnapshot();
+      const today = getTodayDateKey();
+      const cfg = node.routine ?? createDefaultRoutineConfig();
+      const already = cfg.history.includes(today) || cfg.lastDoneDate === today;
+      const nextHistory = already
+        ? cfg.history.filter((d) => d !== today)
+        : Array.from(new Set([...cfg.history, today])).sort();
+      const nextLast = already
+        ? nextHistory.length > 0
+          ? nextHistory[nextHistory.length - 1]
+          : undefined
+        : today;
+      const nextRoutine: RoutineConfig = {
+        ...cfg,
+        history: nextHistory,
+        lastDoneDate: nextLast,
+      };
+      if (!already) emitRipple(nodeId);
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) => (n.id === nodeId ? { ...n, routine: nextRoutine } : n)),
+      };
+      setGraph(nextGraph);
+      playSoftPulse(audioEnabled);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, emitRipple, persistGraphEdits]
+  );
+
+  const handleUpdateRoutine = useCallback(
+    (nodeId: string, routine: RoutineConfig) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) => (n.id === nodeId ? { ...n, routine } : n)),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleAddEdge = useCallback(
+    (from: string, to: string, relation?: string) => {
+      if (!graph) return;
+      const res = addEdgeSafe(graph, from, to, relation);
+      if (!res.edge) {
+        if (res.reason === 'duplicate') showToast('Link already exists');
+        return;
+      }
+      pushUndoSnapshot();
+      setGraph(res.graph);
+      playSoftPulse(audioEnabled);
+      persistGraphEdits(res.graph, positions, Array.from(completedActionIds));
+      showToast(`Linked (${res.edge.relation})`);
+    },
+    [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleRemoveEdge = useCallback(
+    (edgeId: string) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph = removeEdgeById(graph, edgeId);
+      setGraph(nextGraph);
+      if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+      showToast('Unlinked');
+    },
+    [graph, positions, completedActionIds, selectedEdgeId, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleReverseEdge = useCallback(
+    (edgeId: string) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph = reverseEdgeById(graph, edgeId);
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleUpdateEdge = useCallback(
+    (edgeId: string, patch: Partial<Pick<SignalEdge, 'relation' | 'bidirectional'>>) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextGraph = updateEdgeById(graph, edgeId, patch);
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleRewireEdge = useCallback(
+    (edgeId: string, end: 'from' | 'to', newNodeId: string | null) => {
+      if (!graph) return;
+      if (!newNodeId) {
+        handleRemoveEdge(edgeId);
+        return;
+      }
+      const nextGraph = rewireEdgeEndpoint(graph, edgeId, end, newNodeId);
+      if (!nextGraph) return;
+      pushUndoSnapshot();
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+      showToast('Rewired link');
+    },
+    [graph, positions, completedActionIds, handleRemoveEdge, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleCreateLinkedNode = useCallback(
+    (
+      sourceId: string,
+      kind: SignalKind,
+      direction: 'out' | 'in',
+      labelOverride?: string,
+      worldPosOverride?: NodePosition
+    ) => {
+      if (!graph) return;
+      if (graph.nodes.length >= MAX_NODES) {
+        showToast(`Maximum ${MAX_NODES} slips reached.`);
+        return;
+      }
+      pushUndoSnapshot();
+      const { clusters, targetCluster } = ensureClusterForKind(graph, kind);
+      const newNodeId = `n-link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+      const title =
+        labelOverride?.trim() ||
+        (kind === 'routine' ? 'New routine' : kind === 'action' ? 'New action' : `New ${KIND_LABEL_MAP[kind].toLowerCase()}`);
+      const newNode: SignalNode = {
+        id: newNodeId,
+        clusterId: targetCluster.id,
+        label: title.slice(0, 80),
+        detail: title.slice(0, 220),
+        isAction: kind === 'action',
+        priority: kind === 'blocker' ? 1 : kind === 'action' || kind === 'routine' ? 2 : 3,
+        ...(kind === 'routine' ? { routine: createDefaultRoutineConfig() } : {}),
+      };
+      const baseGraph: SignalGraph = {
+        ...graph,
+        clusters,
+        nodes: [...graph.nodes, newNode],
+      };
+      const from = direction === 'out' ? sourceId : newNodeId;
+      const to = direction === 'out' ? newNodeId : sourceId;
+      const wired = addEdgeSafe(baseGraph, from, to).graph;
+      const srcPos = positions[sourceId] ?? { x: 0, y: 0 };
+      const nextPositions = {
+        ...positions,
+        [newNodeId]: worldPosOverride ?? { x: srcPos.x + 265, y: srcPos.y + 42 },
+      };
+      setGraph(wired);
+      setPositions(nextPositions);
+      setSelectedNodeId(newNodeId);
+      setAutoEditNodeId(labelOverride ? null : newNodeId);
+      persistGraphEdits(wired, nextPositions, Array.from(completedActionIds));
+      playSoftPulse(audioEnabled);
+    },
+    [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handlePromoteChecklistItem = useCallback(
+    (nodeId: string, itemId: string) => {
+      if (!graph) return;
+      const parent = graph.nodes.find((n) => n.id === nodeId);
+      const sub = parent?.checklist?.find((i) => i.id === itemId);
+      if (!parent || !sub) return;
+      if (graph.nodes.length >= MAX_NODES) {
+        showToast(`Maximum ${MAX_NODES} slips reached.`);
+        return;
+      }
+      pushUndoSnapshot();
+      const { clusters, targetCluster } = ensureClusterForKind(graph, 'action');
+      const newNodeId = `n-pro-${Date.now().toString(36)}`;
+      const newNode: SignalNode = {
+        id: newNodeId,
+        clusterId: targetCluster.id,
+        label: sub.text.slice(0, 80),
+        detail: `Promoted from: ${parent.label}`,
+        isAction: true,
+        priority: parent.priority,
+      };
+      const nextNodes = graph.nodes
+        .map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                checklist: n.checklist?.filter((i) => i.id !== itemId),
+              }
+            : n
+        )
+        .concat(newNode);
+      const wired = addEdgeSafe(
+        { ...graph, clusters, nodes: nextNodes },
+        parent.id,
+        newNodeId,
+        'enables'
+      ).graph;
+      const srcPos = positions[parent.id] ?? { x: 0, y: 0 };
+      const nextPositions = {
+        ...positions,
+        [newNodeId]: { x: srcPos.x + 265, y: srcPos.y + 84 },
+      };
+      const nextCompleted = new Set(completedActionIds);
+      if (sub.done) nextCompleted.add(newNodeId);
+      setGraph(wired);
+      setPositions(nextPositions);
+      setCompletedActionIds(nextCompleted);
+      persistGraphEdits(wired, nextPositions, Array.from(nextCompleted));
+      showToast('Promoted sub-task to [ACT] slip');
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleDuplicateNode = useCallback(
+    (nodeId: string) => {
+      if (!graph) return;
+      const src = graph.nodes.find((n) => n.id === nodeId);
+      if (!src) return;
+      if (graph.nodes.length >= MAX_NODES) {
+        showToast(`Maximum ${MAX_NODES} slips reached.`);
+        return;
+      }
+      pushUndoSnapshot();
+      const newNodeId = `n-dup-${Date.now().toString(36)}`;
+      const clone: SignalNode = {
+        ...src,
+        id: newNodeId,
+        label: `${src.label.slice(0, 72)} (copy)`,
+        checklist: src.checklist?.map((i) => ({ ...i, id: `${i.id}-c` })),
+        routine: src.routine ? { ...src.routine, history: [] } : undefined,
+      };
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: [...graph.nodes, clone],
+      };
+      const srcPos = positions[nodeId] ?? { x: 0, y: 0 };
+      const nextPositions = {
+        ...positions,
+        [newNodeId]: { x: srcPos.x + 42, y: srcPos.y + 124 },
+      };
+      setGraph(nextGraph);
+      setPositions(nextPositions);
+      setSelectedNodeId(newNodeId);
+      persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
+      showToast('Duplicated slip');
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleSplitLinesIntoCards = useCallback(
+    (nodeId: string) => {
+      if (!graph) return;
+      const src = graph.nodes.find((n) => n.id === nodeId);
+      if (!src) return;
+      const lines = `${src.detail}\n${src.notes ?? ''}`
+        .split(/\r?\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      if (lines.length < 2) return;
+      const avail = MAX_NODES - graph.nodes.length;
+      if (avail <= 0) {
+        showToast(`Maximum ${MAX_NODES} slips reached.`);
+        return;
+      }
+      pushUndoSnapshot();
+      const created: SignalNode[] = [];
+      let nextGraph: SignalGraph = { ...graph };
+      const nextPositions = { ...positions };
+      const basePos = positions[nodeId] ?? { x: 0, y: 0 };
+      lines.slice(0, avail).forEach((line, idx) => {
+        const nid = `n-spl-${Date.now().toString(36)}-${idx}`;
+        const n: SignalNode = {
+          id: nid,
+          clusterId: src.clusterId,
+          label: line.slice(0, 80),
+          detail: line.slice(0, 220),
+          isAction: src.isAction,
+          priority: src.priority,
+        };
+        created.push(n);
+        nextPositions[nid] = { x: basePos.x + 265, y: basePos.y + (idx - 0.5) * 116 };
+      });
+      nextGraph = { ...nextGraph, nodes: [...nextGraph.nodes, ...created] };
+      created.forEach((n) => {
+        nextGraph = addEdgeSafe(nextGraph, src.id, n.id, 'part of').graph;
+      });
+      setGraph(nextGraph);
+      setPositions(nextPositions);
+      persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
+      showToast(`Split into ${created.length} linked slips`);
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleLinkClickNode = useCallback(
+    (nodeId: string, shiftKey: boolean) => {
+      if (!linkSourceId) {
+        setLinkSourceId(nodeId);
+        showToast('Source locked — click target slip');
+        return;
+      }
+      if (linkSourceId === nodeId) {
+        setLinkSourceId(null);
+        return;
+      }
+      handleAddEdge(linkSourceId, nodeId);
+      if (!shiftKey) {
+        setLinkSourceId(null);
+      }
+    },
+    [linkSourceId, handleAddEdge, showToast]
+  );
+
+  const handleReorderActions = useCallback(
+    (orderedActionIds: string[]) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const rankById = new Map(orderedActionIds.map((id, idx) => [id, idx]));
+      const nextGraph: SignalGraph = {
+        ...graph,
+        nodes: graph.nodes.map((n) =>
+          rankById.has(n.id) ? { ...n, rank: rankById.get(n.id) } : n
+        ),
+      };
+      setGraph(nextGraph);
+      persistGraphEdits(nextGraph, positions, Array.from(completedActionIds));
+    },
+    [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits]
+  );
+
+  const handleAutoPrioritize = useCallback(() => {
+    if (!graph) return;
+    pushUndoSnapshot();
+    const res = autoPrioritizeByLinks(graph, completedActionIds);
+    setGraph(res.graph);
+    persistGraphEdits(res.graph, positions, Array.from(completedActionIds));
+    playSoftPulse(audioEnabled);
+    showToast(
+      `Prioritized: ${res.p1Count} P1 urgent${res.blockedCount > 0 ? `, ${res.blockedCount} blocked` : ''}`
+    );
+  }, [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, persistGraphEdits, showToast]);
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      if (!graph) return;
+      pushUndoSnapshot();
+      const nextNodes = graph.nodes.filter((n) => n.id !== nodeId);
+      const nextClusters = pruneEmptyClusters(graph.clusters, nextNodes);
+      const nextEdges = graph.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
+      const usedClusterIds = new Set(nextClusters.map((c) => c.id));
+      const nextGraph: SignalGraph = {
+        ...graph,
+        clusters: nextClusters,
+        nodes: nextNodes,
+        edges: nextEdges,
+        summary: `${nextNodes.length} ${nextNodes.length === 1 ? 'fragment' : 'fragments'} structured into ${nextClusters.length} signal ${nextClusters.length === 1 ? 'cluster' : 'clusters'}.`,
+      };
+      const nextPositions = { ...positions };
+      delete nextPositions[nodeId];
+      const nextCompleted = new Set(completedActionIds);
+      nextCompleted.delete(nodeId);
+
+      setGraph(nextGraph);
+      setPositions(nextPositions);
+      setCompletedActionIds(nextCompleted);
+      if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      if (linkSourceId === nodeId) setLinkSourceId(null);
+      if (focus15NodeId === nodeId) setFocus15NodeId(null);
+      if (filter !== 'all' && filter !== 'actions' && filter !== 'routine_due' && !usedClusterIds.has(filter)) {
+        setFilter('all');
+      }
+      persistGraphEdits(nextGraph, nextPositions, Array.from(nextCompleted));
+      showToast('Removed slip (Ctrl+Z to undo)');
+    },
+    [
+      graph,
+      positions,
+      completedActionIds,
+      selectedNodeId,
+      linkSourceId,
+      focus15NodeId,
+      filter,
+      pushUndoSnapshot,
+      persistGraphEdits,
+      showToast,
+    ]
+  );
+
+  useEffect(() => {
+    keyActionsRef.current = {
+      deleteNode: handleDeleteNode,
+      removeEdge: handleRemoveEdge,
+    };
+  }, [handleDeleteNode, handleRemoveEdge]);
+
+  const handleLedgerQuickAdd = useCallback(
+    (kind: SignalKind, text: string) => {
+      if (!graph) return;
+      const clean = text.trim();
+      if (!clean) return;
+      if (graph.nodes.length >= MAX_NODES) {
+        showToast(`Maximum ${MAX_NODES} slips reached.`);
+        return;
+      }
+      pushUndoSnapshot();
+      const { clusters, targetCluster, created } = ensureClusterForKind(graph, kind);
+      const newNodeId = `n-ldg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+      const newNode: SignalNode = {
+        id: newNodeId,
+        clusterId: targetCluster.id,
+        label: clean.slice(0, 80),
+        detail: clean.slice(0, 220),
+        isAction: kind === 'action',
+        priority: kind === 'blocker' ? 1 : kind === 'action' || kind === 'routine' ? 2 : 3,
+        ...(kind === 'routine' ? { routine: createDefaultRoutineConfig() } : {}),
+      };
+      const nextGraph: SignalGraph = {
+        ...graph,
+        clusters,
+        nodes: [...graph.nodes, newNode],
+      };
+      let nextPositions = { ...positions };
+      if (created) {
+        nextPositions = computeRadialClusterLayout(nextGraph, window.innerWidth, window.innerHeight);
+      } else {
+        const siblings = graph.nodes
+          .filter((n) => n.clusterId === targetCluster.id)
+          .map((n) => positions[n.id])
+          .filter((p): p is NodePosition => Boolean(p));
+        nextPositions[newNodeId] =
+          siblings.length > 0
+            ? {
+                x: siblings.reduce((s, p) => s + p.x, 0) / siblings.length,
+                y: Math.max(...siblings.map((p) => p.y)) + 118,
+              }
+            : { x: 0, y: 0 };
+      }
+      setGraph(nextGraph);
+      setPositions(nextPositions);
+      persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
+      playSoftPulse(audioEnabled);
+    },
+    [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
+  const handleDoubleClickAdd = useCallback(
+    (worldX: number, worldY: number) => {
+      if (!graph) return;
+      if (graph.nodes.length >= MAX_NODES) {
+        showToast(`Maximum ${MAX_NODES} nodes reached in this constellation.`);
+        return;
+      }
+
+      pushUndoSnapshot();
+      const targetKind: SignalKind = 'idea';
+      let targetCluster = graph.clusters.find((c) => c.kind === targetKind);
+      const nextClusters = [...graph.clusters];
+      if (!targetCluster) {
+        targetCluster = {
+          id: `cluster-${targetKind}-${Date.now().toString(36).slice(-3)}`,
+          label: CLUSTER_TITLES[targetKind],
+          kind: targetKind,
+          color: KIND_COLOR_MAP[targetKind],
+        };
+        nextClusters.push(targetCluster);
+      }
+
+      const newNodeId = `n-drop-${Date.now().toString(36)}`;
+      const newNode: SignalNode = {
+        id: newNodeId,
+        clusterId: targetCluster.id,
+        label: 'New thought',
+        detail: 'Double-click or edit here to capture your note.',
+        isAction: false,
+        priority: 1,
+      };
+
+      const nextGraph: SignalGraph = {
+        ...graph,
+        clusters: nextClusters,
+        nodes: [...graph.nodes, newNode],
+        summary: `${graph.nodes.length + 1} fragments structured into ${nextClusters.length} signal ${nextClusters.length === 1 ? 'cluster' : 'clusters'}.`,
+      };
+      const nextPositions = {
+        ...positions,
+        [newNodeId]: { x: worldX, y: worldY },
+      };
+
+      setGraph(nextGraph);
+      setPositions(nextPositions);
+      setSelectedNodeId(newNodeId);
+      setAutoEditNodeId(newNodeId);
+      persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
+      playSoftPulse(audioEnabled);
+    },
+    [graph, positions, completedActionIds, audioEnabled, pushUndoSnapshot, persistGraphEdits, showToast]
+  );
+
   const handleQuickAddNode = useCallback(() => {
     const clean = quickAddText.trim();
     if (!clean || !graph) return;
@@ -341,6 +1366,8 @@ export default function App() {
       showToast(`Maximum ${MAX_NODES} nodes reached in this constellation.`);
       return;
     }
+
+    pushUndoSnapshot();
 
     let targetCluster = graph.clusters.find((c) => c.kind === quickAddKind);
     const nextClusters = [...graph.clusters];
@@ -364,7 +1391,8 @@ export default function App() {
       label: clean.length <= 62 ? clean : `${clean.slice(0, 60).trimEnd()}…`,
       detail: clean.slice(0, 180),
       isAction: quickAddKind === 'action',
-      priority: quickAddKind === 'blocker' ? 3 : quickAddKind === 'action' ? 2 : 1,
+      priority: quickAddKind === 'blocker' ? 1 : quickAddKind === 'action' || quickAddKind === 'routine' ? 2 : 3,
+      ...(quickAddKind === 'routine' ? { routine: createDefaultRoutineConfig() } : {}),
     };
 
     const nextGraph: SignalGraph = {
@@ -395,35 +1423,53 @@ export default function App() {
       }
     }
 
+    const nextRaw = `${rawText.trimEnd()}\n[${quickAddKind}] ${clean}`.trim();
     setGraph(nextGraph);
     setPositions(nextPositions);
-    setRawText((prev) => `${prev.trimEnd()}\n[${quickAddKind}] ${clean}`.trim());
+    setRawText(nextRaw);
     setSelectedNodeId(newNodeId);
     setQuickAddText('');
     setQuickVoiceHint(null);
     setQuickAddOpen(false);
     playSoftPulse(audioEnabled);
-
-    if (graphHash) {
-      saveCachedEntry({
-        hash: graphHash,
-        graph: nextGraph,
-        engine,
-        completedActionIds: Array.from(completedActionIds),
-        createdAt: Date.now(),
-      });
-    }
+    persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds), nextRaw);
   }, [
     quickAddText,
     quickAddKind,
     graph,
     positions,
-    audioEnabled,
-    graphHash,
-    engine,
+    rawText,
     completedActionIds,
+    audioEnabled,
+    pushUndoSnapshot,
+    persistGraphEdits,
     showToast,
   ]);
+
+  const handleStartFocus15 = useCallback(
+    (nodeId?: string) => {
+      if (!graph) return;
+      let targetId = nodeId;
+      if (!targetId) {
+        const topAction = graph.nodes
+          .filter((n) => n.isAction && !completedActionIds.has(n.id))
+          .sort((a, b) => a.priority - b.priority || (a.rank ?? 0) - (b.rank ?? 0))[0];
+        if (!topAction) {
+          showToast('All actions are already cleared!');
+          return;
+        }
+        targetId = topAction.id;
+      }
+      setChaosView(false);
+      setSelectedNodeId(null);
+      setQuickAddOpen(false);
+      setFocus15NodeId(targetId);
+      setFocus15RemainingSec(FOCUS_15_TOTAL_SEC);
+      setFocus15Paused(false);
+      playSoftPulse(audioEnabled);
+    },
+    [graph, completedActionIds, audioEnabled, showToast]
+  );
 
   const handleEnterVoid = useCallback((nextText: string) => {
     const resolved = nextText.trim() ? nextText : DEFAULT_BRAIN_DUMP;
@@ -431,6 +1477,8 @@ export default function App() {
     setSelectedNodeId(null);
     setFilter('all');
     setFocusTop3(false);
+    setChaosView(false);
+    setFocus15NodeId(null);
     setPhase('SWEEP');
   }, []);
 
@@ -452,6 +1500,10 @@ export default function App() {
       setSelectedNodeId(null);
       setFilter('all');
       setFocusTop3(false);
+      setChaosView(false);
+      setFocus15NodeId(null);
+      undoStackRef.current = [];
+      setCanUndo(false);
       playIgnitionChime(audioEnabled);
 
       const startedAt = performance.now();
@@ -521,9 +1573,8 @@ export default function App() {
         }
       }
 
-      // Guarantee ~920ms real-time Stage A + B choreography even for fast cached/local results.
       const elapsed = performance.now() - startedAt;
-      const minDuration = reducedMotion ? 80 : CHOREOGRAPHY_MIN_MS;
+      const minDuration = reducedMotion ? 60 : CHOREOGRAPHY_MIN_MS;
       if (elapsed < minDuration) {
         await new Promise((resolve) => setTimeout(resolve, minDuration - elapsed));
       }
@@ -541,20 +1592,36 @@ export default function App() {
           ? preservedPositions
           : computeRadialClusterLayout(nextGraph, window.innerWidth, window.innerHeight);
 
+      const cleanCompleted = nextCompletedIds.filter((id) => validNodeIds.has(id));
+      const nextMapId =
+        graphHash === currentHash && activeMapId ? activeMapId : `map-${Date.now().toString(36)}`;
+
+      setActiveMapId(nextMapId);
       setGraphHash(currentHash);
       setGraph(nextGraph);
       setEngine(nextEngine);
       setPositions(finalPositions);
-      setCompletedActionIds(new Set(nextCompletedIds.filter((id) => validNodeIds.has(id))));
+      setCompletedActionIds(new Set(cleanCompleted));
 
       saveCachedEntry({
         hash: currentHash,
         graph: nextGraph,
         engine: nextEngine,
-        completedActionIds: nextCompletedIds.filter((id) => validNodeIds.has(id)),
+        completedActionIds: cleanCompleted,
         createdAt: Date.now(),
       });
 
+      syncShelfRecord(
+        nextMapId,
+        nextGraph,
+        sourceText,
+        currentHash,
+        nextEngine,
+        finalPositions,
+        cleanCompleted
+      );
+
+      // Immediately transition into SIGNAL so the unified stage runs Beat 2 -> Beat 3 -> Beat 4 smoothly!
       setPhase('SIGNAL');
       if (notice) showToast(notice);
     },
@@ -566,11 +1633,57 @@ export default function App() {
       engine,
       positions,
       completedActionIds,
+      activeMapId,
       localOnly,
       audioEnabled,
       reducedMotion,
+      syncShelfRecord,
       showToast,
     ]
+  );
+
+  const handleSelectSavedMap = useCallback((record: SavedMapRecord) => {
+    setActiveMapId(record.id);
+    setRawText(record.rawText);
+    setGraphHash(record.hash);
+    setGraph(record.graph);
+    setEngine(record.engine);
+    setPositions(
+      Object.keys(record.positions).length === record.graph.nodes.length
+        ? record.positions
+        : computeRadialClusterLayout(record.graph, window.innerWidth, window.innerHeight)
+    );
+    setCompletedActionIds(new Set(record.completedActionIds));
+    setSelectedNodeId(null);
+    setFilter('all');
+    setFocusTop3(false);
+    setChaosView(false);
+    setFocus15NodeId(null);
+    undoStackRef.current = [];
+    setCanUndo(false);
+    setPhase('SIGNAL');
+  }, []);
+
+  const handleRenameSavedMap = useCallback(
+    (id: string, nextTitle: string) => {
+      const updated = renameSavedMap(id, nextTitle);
+      setSavedMaps(updated);
+      if (id === activeMapId && graph) {
+        setGraph({ ...graph, title: nextTitle.trim().slice(0, 60) });
+      }
+    },
+    [activeMapId, graph]
+  );
+
+  const handleDeleteSavedMap = useCallback(
+    (id: string) => {
+      const updated = deleteSavedMap(id);
+      setSavedMaps(updated);
+      if (id === activeMapId) {
+        setActiveMapId(null);
+      }
+    },
+    [activeMapId]
   );
 
   const handleResumeLastMap = useCallback(() => {
@@ -581,21 +1694,29 @@ export default function App() {
     setSelectedNodeId(null);
     setFilter('all');
     setFocusTop3(false);
+    setChaosView(false);
+    setFocus15NodeId(null);
     setPhase('SIGNAL');
   }, [graph, positions]);
 
   const handleReturnToVoid = useCallback(() => {
     setSelectedNodeId(null);
     setExportOpen(false);
+    setMapsOpen(false);
     setQuickAddOpen(false);
     setFocusTop3(false);
+    setChaosView(false);
+    setFocus15NodeId(null);
     setPhase('SWEEP');
   }, []);
 
   const handleStartEdit = useCallback(() => {
     setSelectedNodeId(null);
     setExportOpen(false);
+    setMapsOpen(false);
     setQuickAddOpen(false);
+    setChaosView(false);
+    setFocus15NodeId(null);
     setPhase('INTRO');
   }, []);
 
@@ -609,18 +1730,32 @@ export default function App() {
     return graph.nodes.filter((n) => n.isAction && completedActionIds.has(n.id)).length;
   }, [graph, completedActionIds]);
 
+  const routinesCount = useMemo(() => {
+    if (!graph) return 0;
+    const rIds = new Set(graph.clusters.filter((c) => c.kind === 'routine').map((c) => c.id));
+    return graph.nodes.filter((n) => rIds.has(n.clusterId)).length;
+  }, [graph]);
+
+  const routinesDueCount = useMemo(() => {
+    if (!graph) return 0;
+    const rIds = new Set(graph.clusters.filter((c) => c.kind === 'routine').map((c) => c.id));
+    return graph.nodes.filter((n) => rIds.has(n.clusterId) && isRoutineDueToday(n.routine)).length;
+  }, [graph]);
+
   const focusTopIds = useMemo<Set<string> | null>(() => {
     if (!focusTop3 || !graph) return null;
     const candidates = graph.nodes
       .filter((n) => n.isAction && !completedActionIds.has(n.id))
-      .sort((a, b) => b.priority - a.priority);
+      .sort((a, b) => a.priority - b.priority || (a.rank ?? 0) - (b.rank ?? 0));
     return new Set(candidates.slice(0, 3).map((n) => n.id));
   }, [focusTop3, graph, completedActionIds]);
 
   const activeMode = phase === 'INTRO' ? 'SWEEP' : phase;
+  const stagePhase: 'SWEEP' | 'ORGANIZING' | 'SIGNAL' =
+    phase === 'IGNITION' ? 'ORGANIZING' : phase === 'SIGNAL' ? 'SIGNAL' : 'SWEEP';
 
   return (
-    <main className="relative h-[100dvh] w-full overflow-hidden bg-[#050507] text-[#F1F5F9]">
+    <main className="relative h-[100dvh] w-full overflow-hidden bg-[#090908] text-[#ECEAE2]">
       {/* Intro-first landing screen */}
       {phase === 'INTRO' && (
         <IntroScreen
@@ -642,10 +1777,20 @@ export default function App() {
       {phase !== 'INTRO' && (
         <TopBar
           mode={activeMode}
+          viewMode={viewMode}
           floodlight={floodlight}
           audioEnabled={audioEnabled}
           isFullscreen={isFullscreen}
+          savedMapsCount={savedMaps.length}
           onStartEdit={handleStartEdit}
+          onChangeViewMode={(next) => {
+            setViewMode(next);
+            setSelectedEdgeId(null);
+            setLinkMode(false);
+            setLinkSourceId(null);
+          }}
+          onOpenMaps={() => setMapsOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onToggleFloodlight={() => setFloodlight((f) => !f)}
           onToggleAudio={() => setAudioEnabled((a) => !a)}
           onToggleFullscreen={() => void handleToggleFullscreen()}
@@ -654,288 +1799,468 @@ export default function App() {
         />
       )}
 
-      {/* Interactive Void Flashlight / Stage A+B Ignition */}
-      {(phase === 'SWEEP' || phase === 'IGNITION') && (
-        <>
-          <VoidCanvas
-            fragments={fragments}
-            phase={phase === 'IGNITION' ? 'IGNITION' : 'SWEEP'}
-            floodlight={floodlight}
-            reducedMotion={reducedMotion}
-            ignitionOrigin={ignitionOrigin}
-            onIgniteAt={(origin) => void handleIgnite(origin)}
-          />
+      {/* SINGLE UNIFIED 60FPS STAGE kept mounted across SWEEP -> ORGANIZING -> SIGNAL */}
+      {phase !== 'INTRO' && (phase !== 'SIGNAL' || viewMode === 'FIELD') && (
+        <UnifiedStage
+          phase={stagePhase}
+          fragments={fragments}
+          graph={graph}
+          positions={positions}
+          completedActionIds={completedActionIds}
+          selectedNodeId={selectedNodeId}
+          selectedEdgeId={selectedEdgeId}
+          linkMode={linkMode}
+          linkSourceId={linkSourceId}
+          showEdgeLabels={showEdgeLabels}
+          filter={filter}
+          focusTopIds={focusTopIds}
+          floodlight={floodlight}
+          chaosView={chaosView}
+          reducedMotion={reducedMotion}
+          ignitionOrigin={ignitionOrigin}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          rippleTrigger={rippleTrigger}
+          focusCameraRequest={focusCameraRequest}
+          focus15NodeId={focus15NodeId}
+          focus15RemainingSec={focus15RemainingSec}
+          focus15TotalSec={FOCUS_15_TOTAL_SEC}
+          focus15Paused={focus15Paused}
+          onIgniteAt={(origin) => void handleIgnite(origin)}
+          onPositionsChange={handlePositionsChange}
+          onSelectNode={setSelectedNodeId}
+          onSelectEdge={setSelectedEdgeId}
+          onLinkClickNode={handleLinkClickNode}
+          onToggleLinkMode={() => {
+            setLinkMode((prev) => {
+              const next = !prev;
+              setLinkSourceId(null);
+              if (next) showToast('Link mode ON — click source then target (Shift = multi)');
+              return next;
+            });
+          }}
+          onToggleAction={handleToggleAction}
+          onToggleRoutineToday={handleToggleRoutineToday}
+          onInlineEditNode={handleInlineEditNode}
+          onDoubleClickAdd={handleDoubleClickAdd}
+          onAddEdge={handleAddEdge}
+          onRemoveEdge={handleRemoveEdge}
+          onReverseEdge={handleReverseEdge}
+          onUpdateEdge={handleUpdateEdge}
+          onRewireEdge={handleRewireEdge}
+          onSpawnLinkedAt={(sourceId, kind, wx, wy) =>
+            handleCreateLinkedNode(sourceId, kind, 'out', undefined, { x: wx, y: wy })
+          }
+          onOpenLinkPickerForNode={(nid) => {
+            setSelectedNodeId(nid);
+            setFocusLinkSearchSeq((s) => s + 1);
+          }}
+          onDuplicateNode={handleDuplicateNode}
+          onDeleteNode={handleDeleteNode}
+          onStartFocus15={(id) => handleStartFocus15(id)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onToggleChaosView={() => {
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+            setLinkMode(false);
+            setLinkSourceId(null);
+            setFocus15NodeId(null);
+            setChaosView((prev) => !prev);
+          }}
+        />
+      )}
 
-          {phase !== 'IGNITION' && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 flex flex-col items-center gap-2.5 px-4">
-              <p className="text-center font-mono-signal text-[11px] tracking-[0.06em] text-[#94A3B8]/85">
-                Move to illuminate · Double-click or press Ignite to organize
-              </p>
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+      {/* Synced [LEDGER] structured todo, routine & priority workbench */}
+      {phase === 'SIGNAL' && graph && viewMode === 'LEDGER' && (
+        <LedgerView
+          graph={graph}
+          completedActionIds={completedActionIds}
+          onJumpToFieldNode={(nid) => {
+            setViewMode('FIELD');
+            setSelectedNodeId(nid);
+            setFocusCameraRequest({ nodeId: nid, seq: Date.now() });
+          }}
+          onToggleAction={handleToggleAction}
+          onToggleRoutineToday={handleToggleRoutineToday}
+          onSetPriority={handleSetPriority}
+          onSetEffort={handleSetEffort}
+          onUpdateChecklist={handleUpdateChecklist}
+          onPromoteChecklistItem={handlePromoteChecklistItem}
+          onAddQuickNode={handleLedgerQuickAdd}
+          onDeleteNode={handleDeleteNode}
+          onRemoveEdge={handleRemoveEdge}
+          onReorderActions={handleReorderActions}
+          onAutoPrioritize={handleAutoPrioritize}
+        />
+      )}
+
+      {/* SWEEP bottom actions */}
+      {phase === 'SWEEP' && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex flex-col items-center gap-2.5 px-4">
+          <p className="text-center font-mono-signal text-[10px] uppercase tracking-[0.16em] text-[#8E8B82]">
+            Sweep to illuminate · Double-click or Ignite to align
+          </p>
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleIgnite()}
+              className="instrument-primary-btn flex h-10 items-center gap-2 px-5 font-mono-signal text-[11px] font-medium uppercase tracking-[0.16em] whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Ignite &amp; Align
+            </button>
+            <button
+              type="button"
+              onClick={() => setLocalOnly((prev) => !prev)}
+              aria-pressed={localOnly}
+              className={`flex h-10 items-center gap-2 border px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.14em] transition-colors whitespace-nowrap shrink-0 ${
+                localOnly
+                  ? 'border-[#A3B18A] bg-[#171714] text-[#A3B18A]'
+                  : 'border-[var(--hairline)] bg-[#090908] text-[#8E8B82] hover:border-[var(--hairline-strong)] hover:text-[#ECEAE2]'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Local Only {localOnly ? '[ON]' : '[OFF]'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SIGNAL overlays (FIELD mode) */}
+      {phase === 'SIGNAL' && graph && viewMode === 'FIELD' && (
+        <>
+          {/* Swiss hairline filter strip */}
+          {!focus15NodeId && !chaosView && (
+            <nav
+              aria-label="Constellation filters"
+              className="pointer-events-none fixed inset-x-0 top-[56px] z-20 flex items-center justify-center px-4 sm:px-6 sm:top-[60px]"
+            >
+              <div className="pointer-events-auto flex max-w-full items-center overflow-x-auto no-scrollbar border border-[var(--hairline)] bg-[#090908]">
                 <button
                   type="button"
-                  onClick={() => void handleIgnite()}
-                  className="ignite-btn flex h-10 items-center gap-2 rounded-xl px-5 text-[13.5px] font-semibold text-[#F0F9FF] whitespace-nowrap shrink-0"
-                >
-                  <Sparkles className="h-4 w-4 text-[#38BDF8]" />
-                  Ignite & Organize
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLocalOnly((prev) => !prev)}
-                  aria-pressed={localOnly}
-                  className={`flex h-10 items-center gap-1.5 rounded-xl border px-3.5 text-[12px] font-medium backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
-                    localOnly
-                      ? 'border-[#34D399]/60 bg-[#34D399]/16 text-[#D1FAE5]'
-                      : 'border-[var(--border-dim)] bg-[#0B0D12]/82 text-[#94A3B8] hover:border-[#94A3B8]/40 hover:text-[#E2E8F0]'
+                  onClick={() => {
+                    setFilter('all');
+                    setFocusTop3(false);
+                  }}
+                  className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                    filter === 'all' && !focusTop3
+                      ? 'bg-[#ECEAE2] text-[#090908]'
+                      : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
                   }`}
                 >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Local-Only (No AI)
+                  All [{String(graph.nodes.length).padStart(2, '0')}]
+                </button>
+
+                {graph.clusters.map((cluster) => {
+                  const count = graph.nodes.filter((n) => n.clusterId === cluster.id).length;
+                  const active = filter === cluster.id && !focusTop3;
+                  const isBlocker = cluster.kind === 'blocker';
+                  return (
+                    <button
+                      key={cluster.id}
+                      type="button"
+                      onClick={() => {
+                        setFilter(cluster.id);
+                        setFocusTop3(false);
+                      }}
+                      className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? isBlocker
+                            ? 'bg-[#FF4F17] text-[#090908]'
+                            : 'bg-[#ECEAE2] text-[#090908]'
+                          : isBlocker
+                            ? 'text-[#FF4F17] hover:bg-[#171714]'
+                            : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                      }`}
+                    >
+                      {cluster.label} [{String(count).padStart(2, '0')}]
+                    </button>
+                  );
+                })}
+
+                {routinesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilter('routine_due');
+                      setFocusTop3(false);
+                    }}
+                    className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                      filter === 'routine_due' && !focusTop3
+                        ? 'bg-[#ECEAE2] text-[#090908]'
+                        : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                    }`}
+                  >
+                    Routine Due [{String(routinesDueCount).padStart(2, '0')}]
+                  </button>
+                )}
+
+                {actionNodesCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilter('actions');
+                        setFocusTop3(false);
+                      }}
+                      className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                        filter === 'actions' && !focusTop3
+                          ? 'bg-[#ECEAE2] text-[#090908]'
+                          : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                      }`}
+                    >
+                      Actions Only
+                    </button>
+
+                    <span className="border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] text-[#A3B18A] whitespace-nowrap shrink-0">
+                      Cleared {completedActionsCount}/{actionNodesCount}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setFocusTop3((prev) => !prev)}
+                      aria-pressed={focusTop3}
+                      className={`flex items-center gap-1.5 border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                        focusTop3
+                          ? 'bg-[#FF4F17] text-[#090908]'
+                          : 'text-[#ECEAE2] hover:bg-[#171714]'
+                      }`}
+                    >
+                      <Target className="h-3 w-3" />
+                      Top 3
+                    </button>
+
+                    {completedActionsCount < actionNodesCount && (
+                      <button
+                        type="button"
+                        onClick={() => handleStartFocus15()}
+                        className="flex items-center gap-1.5 border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] text-[#ECEAE2] transition-colors hover:bg-[#FF4F17] hover:text-[#090908] whitespace-nowrap shrink-0"
+                        title="Start 15-minute focus timer on your top action"
+                      >
+                        <Timer className="h-3 w-3" />
+                        Focus 15m
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowEdgeLabels((prev) => !prev)}
+                  aria-pressed={showEdgeLabels}
+                  className={`px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                    showEdgeLabels
+                      ? 'bg-[#ECEAE2] text-[#090908]'
+                      : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                  }`}
+                >
+                  Edge Labels
                 </button>
               </div>
+            </nav>
+          )}
+
+          {/* Inspector Panel */}
+          {!focus15NodeId && !chaosView && (
+            <InspectorPanel
+              graph={graph}
+              nodeId={selectedNodeId}
+              completedActionIds={completedActionIds}
+              autoEditNodeId={autoEditNodeId}
+              focusLinkSearchSeq={focusLinkSearchSeq}
+              onAutoEditHandled={() => setAutoEditNodeId(null)}
+              onClose={() => setSelectedNodeId(null)}
+              onSelectNode={(id, center) => {
+                setSelectedNodeId(id);
+                if (center) setFocusCameraRequest({ nodeId: id, seq: Date.now() });
+              }}
+              onToggleAction={handleToggleAction}
+              onToggleRoutineToday={handleToggleRoutineToday}
+              onUpdateRoutine={handleUpdateRoutine}
+              onRetagNode={handleRetagNode}
+              onEditNode={handleEditNode}
+              onSetPriority={handleSetPriority}
+              onSetEffort={handleSetEffort}
+              onUpdateChecklist={handleUpdateChecklist}
+              onPromoteChecklistItem={handlePromoteChecklistItem}
+              onDuplicateNode={handleDuplicateNode}
+              onSplitLinesIntoCards={handleSplitLinesIntoCards}
+              onDeleteNode={handleDeleteNode}
+              onAddEdge={handleAddEdge}
+              onRemoveEdge={handleRemoveEdge}
+              onReverseEdge={handleReverseEdge}
+              onUpdateEdge={handleUpdateEdge}
+              onCreateLinkedNode={(srcId, kind, dir, lbl) =>
+                handleCreateLinkedNode(srcId, kind, dir, lbl)
+              }
+              onStartFocus15={(id) => handleStartFocus15(id)}
+            />
+          )}
+
+          {/* Focus 15m bottom floating hardware timer strip */}
+          {focus15NodeId && !chaosView && (
+            <div className="pointer-events-none fixed inset-x-0 bottom-8 z-30 flex justify-center px-4">
+              <div className="pointer-events-auto flex items-center border border-[var(--hairline-strong)] bg-[#090908]">
+                <span className="border-r border-[var(--hairline)] px-4 py-2 font-mono-signal text-[20px] font-medium tracking-[0.08em] text-[#ECEAE2] min-w-[88px] text-center">
+                  {formatTimer(focus15RemainingSec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFocus15Paused((p) => !p)}
+                  className="flex h-11 items-center gap-1.5 border-r border-[var(--hairline)] px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#ECEAE2] hover:bg-[#171714]"
+                >
+                  {focus15Paused ? (
+                    <>
+                      <Play className="h-3 w-3 text-[#A3B18A]" />
+                      Resume
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-3 w-3 text-[#FF4F17]" />
+                      Pause
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCompleteFocus15}
+                  className="flex h-11 items-center gap-1.5 border-r border-[var(--hairline)] bg-[#A3B18A] px-4 font-mono-signal text-[10px] font-medium uppercase tracking-[0.12em] text-[#090908] hover:bg-[#ECEAE2]"
+                >
+                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  Done
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFocus15NodeId(null)}
+                  className="flex h-11 items-center px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]"
+                >
+                  Exit
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom-left monospace engine / mode readout */}
+          {!focus15NodeId && (
+            <div className="pointer-events-none fixed bottom-6 left-6 z-20 hidden sm:flex items-center gap-2 border border-[var(--hairline)] bg-[#090908] px-2.5 py-1">
+              <span
+                className="h-1.5 w-1.5"
+                style={{ backgroundColor: chaosView ? '#FF4F17' : '#A3B18A' }}
+                aria-hidden="true"
+              />
+              <span className="font-mono-signal text-[10px] uppercase tracking-[0.14em] text-[#8E8B82]">
+                {chaosView ? 'Chaos Field' : `Engine: ${engine.toUpperCase()}`}
+              </span>
+            </div>
+          )}
+
+          {/* Bottom-center sharp "+ ADD" quick bar */}
+          {!focus15NodeId && !chaosView && (
+            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex flex-col items-center gap-1.5 px-4">
+              {quickAddOpen && quickVoiceHint && (
+                <div className="pointer-events-auto border border-[var(--hairline)] bg-[#090908] px-3 py-1 font-mono-signal text-[10px] text-[#8E8B82]">
+                  {quickVoiceHint}
+                </div>
+              )}
+              {!quickAddOpen ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickAddOpen(true);
+                    setQuickVoiceHint(null);
+                    requestAnimationFrame(() => quickAddInputRef.current?.focus());
+                  }}
+                  className="pointer-events-auto instrument-ghost-btn bg-[#090908] flex h-8 items-center gap-1.5 px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.14em]"
+                  title="Or double-click empty drafting space to drop a slip"
+                >
+                  <Plus className="h-3 w-3 text-[#FF4F17]" />
+                  Add Slip
+                </button>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleQuickAddNode();
+                  }}
+                  className="pointer-events-auto flex w-full max-w-[580px] flex-wrap items-center gap-1.5 border border-[var(--hairline-strong)] bg-[#121210] p-1.5 sm:flex-nowrap"
+                >
+                  <div className="flex items-center border border-[var(--hairline)] bg-[#090908]">
+                    {SIGNAL_KINDS.filter((k) => k !== 'signal').map((k) => {
+                      const active = quickAddKind === k;
+                      const isBlk = k === 'blocker';
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setQuickAddKind(k)}
+                          title={KIND_LABEL_MAP[k]}
+                          className={`px-2 py-1 font-mono-signal text-[9.5px] uppercase tracking-[0.06em] transition-colors whitespace-nowrap ${
+                            active
+                              ? isBlk
+                                ? 'bg-[#FF4F17] text-[#090908]'
+                                : 'bg-[#ECEAE2] text-[#090908]'
+                              : 'text-[#8E8B82] hover:text-[#ECEAE2]'
+                          }`}
+                        >
+                          {KIND_CODE_MAP[k]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    ref={quickAddInputRef}
+                    type="text"
+                    value={quickAddText}
+                    onChange={(e) => setQuickAddText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setQuickAddOpen(false);
+                    }}
+                    placeholder="Type thought and press Enter…"
+                    className="min-w-[120px] flex-1 bg-transparent px-2 py-1 text-[13px] text-[#ECEAE2] placeholder-[#8E8B82]/55 outline-none"
+                    aria-label="Quick add thought"
+                  />
+                  <VoiceInputButton
+                    localOnly={localOnly}
+                    compact
+                    showModeToggle={false}
+                    onFinalText={(spoken) =>
+                      setQuickAddText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
+                    }
+                    onHint={setQuickVoiceHint}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!quickAddText.trim()}
+                    className="instrument-primary-btn h-7 px-3 font-mono-signal text-[10px] font-medium uppercase tracking-[0.12em] disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickAddOpen(false)}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
+                    aria-label="Close quick add"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              )}
             </div>
           )}
         </>
       )}
 
-      {/* Organized Constellation Stage */}
-      {phase === 'SIGNAL' && graph && (
-        <>
-          {/* Filter strip along the top below header */}
-          <nav
-            aria-label="Constellation filters"
-            className="pointer-events-none fixed inset-x-0 top-[60px] z-20 flex items-center justify-center px-4 sm:top-[64px]"
-          >
-            <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-xl border border-[var(--border-dim)] bg-[#0B0D12]/88 p-1 backdrop-blur-md">
-              <button
-                type="button"
-                onClick={() => {
-                  setFilter('all');
-                  setFocusTop3(false);
-                }}
-                className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  filter === 'all' && !focusTop3
-                    ? 'bg-white/10 text-[#F1F5F9]'
-                    : 'text-[#94A3B8] hover:text-[#E2E8F0]'
-                }`}
-              >
-                All
-                <span className="ml-1.5 font-mono-signal text-[10px] text-[#94A3B8]">
-                  {graph.nodes.length}
-                </span>
-              </button>
-
-              {graph.clusters.map((cluster) => {
-                const count = graph.nodes.filter((n) => n.clusterId === cluster.id).length;
-                const active = filter === cluster.id && !focusTop3;
-                return (
-                  <button
-                    key={cluster.id}
-                    type="button"
-                    onClick={() => {
-                      setFilter(cluster.id);
-                      setFocusTop3(false);
-                    }}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-white/10 text-[#F1F5F9]'
-                        : 'text-[#94A3B8] hover:text-[#E2E8F0]'
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: cluster.color }}
-                    />
-                    {cluster.label}
-                    <span className="font-mono-signal text-[10px] text-[#94A3B8]">{count}</span>
-                  </button>
-                );
-              })}
-
-              {actionNodesCount > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilter('actions');
-                      setFocusTop3(false);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      filter === 'actions' && !focusTop3
-                        ? 'bg-[#34D399]/18 text-[#D1FAE5]'
-                        : 'text-[#94A3B8] hover:text-[#34D399]'
-                    }`}
-                  >
-                    Actions Only
-                    <span className="ml-1.5 font-mono-signal text-[10px] text-[#34D399]">
-                      {completedActionsCount}/{actionNodesCount}
-                    </span>
-                  </button>
-
-                  <div className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-dim)]" />
-
-                  <button
-                    type="button"
-                    onClick={() => setFocusTop3((prev) => !prev)}
-                    aria-pressed={focusTop3}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      focusTop3
-                        ? 'bg-[#34D399]/22 text-[#D1FAE5] ring-1 ring-[#34D399]/45'
-                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                    }`}
-                  >
-                    <Target className="h-3.5 w-3.5 text-[#34D399]" />
-                    Focus Top 3
-                  </button>
-                </>
-              )}
-            </div>
-          </nav>
-
-          <SignalGraphView
-            graph={graph}
-            positions={positions}
-            completedActionIds={completedActionIds}
-            selectedNodeId={selectedNodeId}
-            filter={filter}
-            focusTopIds={focusTopIds}
-            reducedMotion={reducedMotion}
-            onPositionsChange={setPositions}
-            onSelectNode={setSelectedNodeId}
-            onToggleAction={handleToggleAction}
-          />
-
-          <InspectorPanel
-            graph={graph}
-            nodeId={selectedNodeId}
-            completedActionIds={completedActionIds}
-            onClose={() => setSelectedNodeId(null)}
-            onSelectNode={setSelectedNodeId}
-            onToggleAction={handleToggleAction}
-            onRetagNode={handleRetagNode}
-          />
-
-          {/* Compact bottom-left monospace engine indicator */}
-          <div className="pointer-events-none fixed bottom-4 left-4 z-20 hidden sm:flex items-center gap-2 rounded-lg border border-[var(--border-dim)] bg-[#0B0D12]/86 px-3 py-1.5 backdrop-blur-md">
-            <span className="font-mono-signal text-[11px] tracking-[0.08em] text-[#CBD5E1]">
-              ENGINE:{' '}
-              <span
-                className={
-                  engine === 'flash-lite'
-                    ? 'text-[#38BDF8]'
-                    : engine === 'gemma-4'
-                      ? 'text-[#A78BFA]'
-                      : 'text-[#34D399]'
-                }
-              >
-                {engine.toUpperCase()}
-              </span>
-            </span>
-          </div>
-
-          {/* Floating "+ Add" quick thought pill with compact Mic */}
-          <div className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-col items-center gap-1.5 px-4">
-            {quickAddOpen && quickVoiceHint && (
-              <div className="pointer-events-auto rounded-lg border border-[var(--border-dim)] bg-[#0B0D12]/92 px-3 py-1 text-[11px] text-[#94A3B8] backdrop-blur-md">
-                {quickVoiceHint}
-              </div>
-            )}
-            {!quickAddOpen ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickAddOpen(true);
-                  setQuickVoiceHint(null);
-                  requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                }}
-                className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-full border border-[var(--border-dim)] bg-[#0B0D12]/90 px-4 text-[12.5px] font-medium text-[#E2E8F0] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--border-active)] hover:text-[#F1F5F9]"
-              >
-                <Plus className="h-3.5 w-3.5 text-[#38BDF8]" />
-                Add
-              </button>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleQuickAddNode();
-                }}
-                className="pointer-events-auto flex w-full max-w-[580px] flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--border-active)] bg-[#0B0D12]/95 p-2 shadow-2xl backdrop-blur-xl sm:flex-nowrap"
-              >
-                <div className="flex items-center gap-1">
-                  {SIGNAL_KINDS.filter((k) => k !== 'signal').map((k) => {
-                    const color = KIND_COLOR_MAP[k];
-                    const active = quickAddKind === k;
-                    return (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => setQuickAddKind(k)}
-                        title={KIND_LABEL_MAP[k]}
-                        className="flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors whitespace-nowrap"
-                        style={
-                          active
-                            ? {
-                                borderColor: `${color}88`,
-                                backgroundColor: `${color}22`,
-                                color: '#F1F5F9',
-                              }
-                            : {
-                                borderColor: 'rgba(148,163,184,0.14)',
-                                color: '#94A3B8',
-                              }
-                        }
-                      >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: color }}
-                        />
-                        <span className="hidden sm:inline">{KIND_LABEL_MAP[k]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  ref={quickAddInputRef}
-                  type="text"
-                  value={quickAddText}
-                  onChange={(e) => setQuickAddText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') setQuickAddOpen(false);
-                  }}
-                  placeholder="Add thought and press Enter…"
-                  className="min-w-[120px] flex-1 bg-transparent px-2 py-1 text-[13px] text-[#F1F5F9] placeholder-[#94A3B8]/45 outline-none"
-                  aria-label="Quick add thought"
-                />
-                <VoiceInputButton
-                  localOnly={localOnly}
-                  compact
-                  showModeToggle={false}
-                  onFinalText={(spoken) =>
-                    setQuickAddText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
-                  }
-                  onHint={setQuickVoiceHint}
-                />
-                <button
-                  type="submit"
-                  disabled={!quickAddText.trim()}
-                  className="h-8 rounded-lg bg-[#38BDF8]/20 border border-[#38BDF8]/50 px-3 text-[12px] font-semibold text-[#E0F2FE] transition-colors hover:bg-[#38BDF8]/30 disabled:opacity-40 whitespace-nowrap"
-                >
-                  Add
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickAddOpen(false)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-white/5 hover:text-[#F1F5F9]"
-                  aria-label="Close quick add"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </form>
-            )}
-          </div>
-        </>
-      )}
+      {/* Saved Maps Shelf Drawer */}
+      <MapsDrawer
+        open={mapsOpen}
+        maps={savedMaps}
+        activeMapId={activeMapId}
+        onClose={() => setMapsOpen(false)}
+        onSelectMap={handleSelectSavedMap}
+        onRenameMap={handleRenameSavedMap}
+        onDeleteMap={handleDeleteSavedMap}
+      />
 
       {/* Export Drawer */}
       <ExportDrawer
@@ -947,12 +2272,15 @@ export default function App() {
         onClose={() => setExportOpen(false)}
       />
 
-      {/* Quiet non-blocking toast */}
+      {/* Keyboard Shortcuts Cheat-Sheet */}
+      <ShortcutsOverlay open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {/* Quiet sharp toast */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="animate-toast-rise pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-[var(--border-dim)] bg-[#11151E]/95 px-4 py-2 text-[12px] font-medium text-[#E2E8F0] shadow-xl backdrop-blur-md whitespace-nowrap max-w-[92vw] truncate"
+          className="animate-toast-rise pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 border border-[var(--hairline-strong)] bg-[#090908] px-4 py-2 font-mono-signal text-[10.5px] uppercase tracking-[0.08em] text-[#ECEAE2] whitespace-nowrap max-w-[92vw] truncate"
         >
           {toast}
         </div>

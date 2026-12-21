@@ -1,4 +1,4 @@
-import type { EngineName, SignalGraph } from '../../shared/schema';
+import { migrateGraph, type EngineName, type SignalGraph } from '../../shared/schema';
 
 export interface NodePosition {
   x: number;
@@ -13,7 +13,21 @@ export interface CachedGraphEntry {
   createdAt: number;
 }
 
+export interface SavedMapRecord {
+  id: string;
+  title: string;
+  rawText: string;
+  hash: string | null;
+  graph: SignalGraph;
+  engine: EngineName;
+  positions: Record<string, NodePosition>;
+  completedActionIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface WorkspaceState {
+  activeMapId: string | null;
   rawText: string;
   hash: string | null;
   graph: SignalGraph | null;
@@ -27,7 +41,9 @@ export interface WorkspaceState {
 
 const CACHE_KEY = 'void-signal:cache:v1';
 const WORKSPACE_KEY = 'void-signal:workspace:v1';
+const MAPS_SHELF_KEY = 'void-signal:maps:v1';
 const MAX_CACHE_ENTRIES = 15;
+const MAX_SAVED_MAPS = 15;
 
 export const PRESET_DUMPS: Array<{ id: string; label: string; text: string }> = [
   {
@@ -132,7 +148,13 @@ export function loadCacheMap(): CachedGraphEntry[] {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as CachedGraphEntry[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as CachedGraphEntry[])
+      .map((entry) => {
+        const migrated = migrateGraph(entry?.graph);
+        return migrated ? { ...entry, graph: migrated } : null;
+      })
+      .filter((item): item is CachedGraphEntry => Boolean(item));
   } catch {
     return [];
   }
@@ -170,6 +192,64 @@ export function updateCachedCompletedActions(hash: string, completedActionIds: s
   }
 }
 
+export function loadSavedMaps(): SavedMapRecord[] {
+  try {
+    const raw = localStorage.getItem(MAPS_SHELF_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as SavedMapRecord[])
+      .filter((item) => item && typeof item.id === 'string' && item.graph?.nodes?.length > 0)
+      .map((item) => {
+        const migrated = migrateGraph(item.graph);
+        return migrated ? { ...item, graph: migrated } : null;
+      })
+      .filter((item): item is SavedMapRecord => Boolean(item))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_SAVED_MAPS);
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedMaps(maps: SavedMapRecord[]): SavedMapRecord[] {
+  const trimmed = [...maps]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SAVED_MAPS);
+  try {
+    localStorage.setItem(MAPS_SHELF_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors gracefully.
+  }
+  return trimmed;
+}
+
+export function upsertSavedMap(record: SavedMapRecord): SavedMapRecord[] {
+  const current = loadSavedMaps().filter((item) => item.id !== record.id);
+  return writeSavedMaps([record, ...current]);
+}
+
+export function renameSavedMap(id: string, nextTitle: string): SavedMapRecord[] {
+  const clean = nextTitle.trim().slice(0, 60);
+  if (!clean) return loadSavedMaps();
+  const next = loadSavedMaps().map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          title: clean,
+          graph: { ...item.graph, title: clean },
+          updatedAt: Date.now(),
+        }
+      : item
+  );
+  return writeSavedMaps(next);
+}
+
+export function deleteSavedMap(id: string): SavedMapRecord[] {
+  const next = loadSavedMaps().filter((item) => item.id !== id);
+  return writeSavedMaps(next);
+}
+
 export function loadWorkspace(): WorkspaceState | null {
   try {
     const raw = localStorage.getItem(WORKSPACE_KEY);
@@ -177,9 +257,10 @@ export function loadWorkspace(): WorkspaceState | null {
     const parsed = JSON.parse(raw) as Partial<WorkspaceState>;
     if (typeof parsed.rawText !== 'string') return null;
     return {
+      activeMapId: typeof parsed.activeMapId === 'string' ? parsed.activeMapId : null,
       rawText: parsed.rawText,
       hash: typeof parsed.hash === 'string' ? parsed.hash : null,
-      graph: parsed.graph ?? null,
+      graph: parsed.graph ? migrateGraph(parsed.graph) : null,
       engine: parsed.engine ?? 'local',
       positions: parsed.positions ?? {},
       completedActionIds: Array.isArray(parsed.completedActionIds)

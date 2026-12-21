@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileJson, Image as ImageIcon, Link2, X } from 'lucide-react';
+import {
+  CalendarPlus,
+  Check,
+  Copy,
+  FileJson,
+  Image as ImageIcon,
+  Link2,
+  MessageSquare,
+  X,
+} from 'lucide-react';
 import type { EngineName, SignalGraph } from '../../shared/schema';
 import type { NodePosition } from '../utils/storage';
 import {
   buildMarkdownOutline,
+  buildWhatsAppChecklist,
   downloadJsonExport,
+  exportCalendarIcs,
   exportConstellationPng,
 } from '../utils/export';
 import { encodeShareLink } from '../utils/shareLink';
@@ -48,12 +59,15 @@ export function ExportDrawer({
   onClose,
 }: ExportDrawerProps) {
   const [copied, setCopied] = useState(false);
+  const [waCopied, setWaCopied] = useState(false);
+  const [icsNote, setIcsNote] = useState<string | null>(null);
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'too_large' | 'error'>('idle');
   const [exportingPng, setExportingPng] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setShareStatus('idle');
+    setIcsNote(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -68,14 +82,37 @@ export function ExportDrawer({
 
   if (!open || !graph) return null;
 
+  const clusterKindById = new Map(graph.clusters.map((c) => [c.id, c.kind]));
   const actionNodes = graph.nodes.filter((n) => n.isAction);
+  const routineNodes = graph.nodes.filter((n) => clusterKindById.get(n.clusterId) === 'routine');
   const doneCount = actionNodes.filter((n) => completedActionIds.has(n.id)).length;
+  const pendingCount = actionNodes.length - doneCount + routineNodes.length;
 
   const handleCopyMarkdown = async () => {
     const ok = await copyText(markdown);
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
+  const handleCopyWhatsApp = async () => {
+    const checklist = buildWhatsAppChecklist(graph, completedActionIds);
+    const ok = await copyText(checklist);
+    if (ok) {
+      setWaCopied(true);
+      setTimeout(() => setWaCopied(false), 1800);
+    }
+  };
+
+  const handleExportIcs = () => {
+    const count = exportCalendarIcs(graph, completedActionIds);
+    if (count === 0) {
+      setIcsNote('No unchecked actions or routines to schedule.');
+    } else {
+      setIcsNote(
+        `Exported ${count} ${count === 1 ? 'event' : 'events'} (actions + recurring routines).`
+      );
     }
   };
 
@@ -106,32 +143,32 @@ export function ExportDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end bg-[#090908]/70"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-drawer-title"
     >
       <div
-        className="animate-drawer-in flex h-full w-full max-w-[460px] flex-col border-l border-[var(--border-dim)] bg-[#0B0D12] shadow-2xl"
+        className="animate-drawer-in flex h-full w-full max-w-[460px] flex-col border-l border-[var(--hairline-strong)] bg-[#121210]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-dim)] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div className="min-w-0">
             <h2
               id="export-drawer-title"
-              className="truncate font-display text-[17px] font-semibold text-[#F1F5F9]"
+              className="font-editorial text-[26px] leading-none text-[#ECEAE2]"
             >
-              Summary & Export
+              Print &amp; <span className="italic">Export</span>
             </h2>
-            <p className="mt-0.5 font-mono-signal text-[11px] uppercase tracking-[0.12em] text-[#38BDF8]">
-              ENGINE: {engine.toUpperCase()}
+            <p className="mt-1 font-mono-signal text-[10px] uppercase tracking-[0.16em] text-[#8E8B82]">
+              ENGINE: <span className="text-[#ECEAE2]">{engine.toUpperCase()}</span>
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-white/5 hover:text-[#F1F5F9]"
+            className="instrument-ghost-btn flex h-8 w-8 shrink-0 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
             aria-label="Close export drawer"
           >
             <X className="h-4 w-4" />
@@ -139,70 +176,105 @@ export function ExportDrawer({
         </div>
 
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto signal-scroll p-5">
-          {/* 1-line summary */}
-          <div>
-            <p className="font-display text-[18px] font-semibold text-[#F1F5F9]">{graph.title}</p>
-            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#CBD5E1]">{graph.summary}</p>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-signal text-[11px] text-[#94A3B8]">
-              <span>{graph.clusters.length} clusters</span>
-              <span>{graph.nodes.length} nodes</span>
-              <span>{graph.edges.length} links</span>
+          {/* Summary */}
+          <div className="border-b border-[var(--hairline)] pb-4">
+            <p className="font-editorial text-[22px] leading-tight text-[#ECEAE2]">{graph.title}</p>
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8E8B82]">{graph.summary}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#8E8B82]">
+              <span>{String(graph.clusters.length).padStart(2, '0')} groups</span>
+              <span>{String(graph.nodes.length).padStart(2, '0')} slips</span>
+              <span>{String(graph.edges.length).padStart(2, '0')} links</span>
               {actionNodes.length > 0 && (
-                <span className="text-[#34D399]">
-                  {doneCount}/{actionNodes.length} actions done
+                <span className="text-[#A3B18A]">
+                  Cleared {doneCount}/{actionNodes.length}
                 </span>
               )}
             </div>
           </div>
 
           {/* Export action buttons */}
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleExportPng}
                 disabled={exportingPng}
-                className="ignite-btn flex h-10 items-center justify-center gap-2 rounded-lg px-3 text-[12.5px] font-semibold text-[#E0F2FE] disabled:opacity-50"
+                className="instrument-primary-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] font-medium uppercase tracking-[0.12em] disabled:opacity-50"
               >
-                <ImageIcon className="h-3.5 w-3.5 text-[#38BDF8]" />
-                {exportingPng ? 'Rendering…' : 'Export PNG'}
+                <ImageIcon className="h-3.5 w-3.5" />
+                {exportingPng ? 'Printing…' : 'Studio PNG'}
               </button>
               <button
                 type="button"
                 onClick={() => downloadJsonExport(graph, completedActionIds, engine)}
-                className="flex h-10 items-center justify-center gap-2 rounded-lg border border-[var(--border-dim)] bg-[#11151E] px-3 text-[12.5px] font-medium text-[#E2E8F0] transition-colors hover:border-[var(--border-active)]"
+                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] uppercase tracking-[0.12em]"
               >
-                <FileJson className="h-3.5 w-3.5 text-[#38BDF8]" />
-                Download JSON
+                <FileJson className="h-3.5 w-3.5 text-[#8E8B82]" />
+                JSON File
               </button>
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleExportIcs}
+                disabled={pendingCount === 0}
+                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10px] uppercase tracking-[0.08em] disabled:opacity-40"
+              >
+                <CalendarPlus className="h-3.5 w-3.5 text-[#A3B18A]" />
+                Export .ics
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyWhatsApp}
+                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10px] uppercase tracking-[0.08em]"
+              >
+                {waCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#A3B18A]" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-3.5 w-3.5 text-[#8E8B82]" />
+                    WhatsApp List
+                  </>
+                )}
+              </button>
+            </div>
+
+            {icsNote && (
+              <p className="border-l-2 border-[#A3B18A] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#A3B18A]">
+                {icsNote}
+              </p>
+            )}
 
             <button
               type="button"
               onClick={handleShareLink}
-              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[var(--border-dim)] bg-[#11151E] px-3 text-[12.5px] font-medium text-[#E2E8F0] transition-colors hover:border-[var(--border-active)]"
+              className="instrument-ghost-btn flex h-10 w-full items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] uppercase tracking-[0.12em]"
             >
               {shareStatus === 'copied' ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-[#34D399]" />
+                  <Check className="h-3.5 w-3.5 text-[#A3B18A]" />
                   Share Link Copied
                 </>
               ) : (
                 <>
-                  <Link2 className="h-3.5 w-3.5 text-[#38BDF8]" />
-                  Share Link
+                  <Link2 className="h-3.5 w-3.5 text-[#FF4F17]" />
+                  Copy Share Link
                 </>
               )}
             </button>
 
             {shareStatus === 'too_large' && (
-              <p className="rounded-lg border border-[#FBBF24]/30 bg-[#FBBF24]/10 px-3 py-2 text-[11.5px] text-[#FDE68A]">
-                This constellation is too large for a compact URL link — use Download JSON or Export PNG instead.
+              <p className="border-l-2 border-[#FF4F17] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#ECEAE2]">
+                Too large for a URL link — use JSON File or Studio PNG instead.
               </p>
             )}
             {shareStatus === 'error' && (
-              <p className="rounded-lg border border-[#FB7185]/30 bg-[#FB7185]/10 px-3 py-2 text-[11.5px] text-[#FECDD3]">
-                Could not copy link automatically. Try Download JSON instead.
+              <p className="border-l-2 border-[#FF4F17] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#ECEAE2]">
+                Could not copy link automatically. Try JSON File instead.
               </p>
             )}
           </div>
@@ -210,28 +282,28 @@ export function ExportDrawer({
           {/* Markdown outline */}
           <div className="flex flex-1 flex-col">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono-signal text-[10px] uppercase tracking-[0.14em] text-[#94A3B8]">
-                Markdown Outline
+              <span className="font-mono-signal text-[9.5px] uppercase tracking-[0.16em] text-[#8E8B82]">
+                Markdown Sheet
               </span>
               <button
                 type="button"
                 onClick={handleCopyMarkdown}
-                className="flex items-center gap-1.5 rounded-md border border-[var(--border-dim)] bg-[#11151E] px-2.5 py-1 text-[11px] font-medium text-[#E2E8F0] transition-colors hover:border-[var(--border-active)]"
+                className="instrument-ghost-btn flex items-center gap-1.5 px-2.5 py-1 font-mono-signal text-[10px] uppercase tracking-[0.1em]"
               >
                 {copied ? (
                   <>
-                    <Check className="h-3 w-3 text-[#34D399]" />
+                    <Check className="h-3 w-3 text-[#A3B18A]" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3 w-3 text-[#94A3B8]" />
+                    <Copy className="h-3 w-3 text-[#8E8B82]" />
                     Copy
                   </>
                 )}
               </button>
             </div>
-            <pre className="min-h-[200px] flex-1 overflow-auto signal-scroll rounded-xl border border-[var(--border-dim)] bg-[#050507] p-4 font-mono-signal text-[11.5px] leading-relaxed text-[#CBD5E1] whitespace-pre-wrap">
+            <pre className="min-h-[200px] flex-1 overflow-auto signal-scroll border border-[var(--hairline)] bg-[#090908] p-4 font-mono-signal text-[11px] leading-relaxed text-[#ECEAE2]/88 whitespace-pre-wrap">
               {markdown}
             </pre>
           </div>

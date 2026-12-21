@@ -1,4 +1,4 @@
-import { sanitizeSignalGraph, type EngineName, type SignalGraph } from '../../shared/schema';
+import { migrateGraph, type EngineName, type SignalGraph } from '../../shared/schema';
 
 export interface SharedMapPayload {
   graph: SignalGraph;
@@ -6,7 +6,7 @@ export interface SharedMapPayload {
   completedActionIds: string[];
 }
 
-export const MAX_SHARE_HASH_LENGTH = 14000;
+export const MAX_SHARE_HASH_LENGTH = 20000;
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -46,7 +46,7 @@ export function encodeShareLink(
 ): EncodeShareResult {
   try {
     const compact = {
-      v: 1,
+      v: 2,
       e: engine,
       c: Array.from(completedActionIds),
       g: {
@@ -90,7 +90,7 @@ export function decodeShareLinkFromHash(hashString: string): SharedMapPayload | 
     if (!parsed || typeof parsed !== 'object') return null;
 
     const rawGraph = parsed.g ?? parsed;
-    const graph = sanitizeSignalGraph(rawGraph);
+    const graph = migrateGraph(rawGraph);
     if (!graph) return null;
 
     const rawEngine = parsed.e;

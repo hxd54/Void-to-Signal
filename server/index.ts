@@ -36,13 +36,14 @@ const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 const SYSTEM_INSTRUCTION = [
   'You are a crisp information architect turning messy brain-dump thoughts into a clear spatial constellation.',
   'Preserve every meaningful fragment from the user input; do not invent unrelated tasks or filler.',
-  'CRITICAL: If a line starts with an explicit prefix like [idea], [action], [question], [blocker], or [signal], you MUST assign that node to a cluster of that exact kind and STRIP the bracketed prefix from both the node label and detail.',
+  'CRITICAL: If a line starts with an explicit prefix like [idea], [action], [routine]/[rtn], [question], [blocker], [signal], or priority tags [p1]/[p2]/[p3], honor that kind/priority strictly and STRIP all bracketed prefixes from both node label and detail.',
+  'Recognize recurring habit/routine cues (daily, every day, every morning, every week, weekly, weekdays, habit, routine) and assign them kind=routine.',
   'Group thoughts into 1 to 6 cohesive, concrete clusters with short scannable labels (1-3 words). Do not append the kind word redundantly to the cluster label.',
   'Keep node labels clear and faithful (2-10 words) and details concise (max 180 chars).',
-  'Assign each cluster a kind from: action, idea, question, blocker, signal.',
-  'Use these exact hex colors by kind: action=#34D399, question=#FBBF24, idea=#A78BFA, blocker=#FB7185, signal=#38BDF8.',
-  'Set isAction=true only for concrete doable tasks (or items tagged [action]), and priority 1 (low), 2 (medium), or 3 (high).',
-  'Create logical directed edges (enables, blocks, answers, supports, next) only between node ids that genuinely connect.',
+  'Assign each cluster a kind from: action, routine, idea, question, blocker, signal.',
+  'Use these exact hex colors by kind: action=#ECEAE2, routine=#D4CFC0, question=#B8B4A9, idea=#CFCBC1, blocker=#FF4F17, signal=#8E8B82.',
+  'Set isAction=true only for concrete one-off doable tasks (or items tagged [action]). Set priority 1 (P1 urgent/high), 2 (P2 next/medium), or 3 (P3 later/low).',
+  'Create logical directed edges (enables, depends on, next, part of, supports, blocks, answers, inspires, triggers, relates) only between node ids that genuinely connect.',
   'Return strictly valid JSON matching the requested schema.',
 ].join(' ');
 
@@ -301,7 +302,7 @@ async function callTier2Gemma4(ai: GoogleGenAI, rawText: string): Promise<Signal
     SYSTEM_INSTRUCTION,
     '',
     'Respond ONLY with a single raw JSON object matching this shape (no extra commentary):',
-    '{"title":"string","summary":"string","clusters":[{"id":"c1","label":"string","kind":"action|idea|question|blocker|signal","color":"#34D399"}],"nodes":[{"id":"n1","clusterId":"c1","label":"2-7 words","detail":"faithful summary","isAction":true,"priority":2}],"edges":[{"from":"n1","to":"n2","relation":"enables|blocks|answers|supports|next"}]}',
+    '{"title":"string","summary":"string","clusters":[{"id":"c1","label":"string","kind":"action|routine|idea|question|blocker|signal","color":"#ECEAE2"}],"nodes":[{"id":"n1","clusterId":"c1","label":"2-7 words","detail":"faithful summary","isAction":true,"priority":1}],"edges":[{"from":"n1","to":"n2","relation":"enables|depends on|next|part of|supports|blocks|answers|inspires|triggers|relates"}]}',
     '',
     'Raw thoughts:',
     rawText,

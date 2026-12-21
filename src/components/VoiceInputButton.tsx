@@ -108,7 +108,6 @@ export function VoiceInputButton({
     };
   }, [stopTimer]);
 
-  // If user toggles Local-Only while on Smart AI, keep dictation cleanly on Live mode.
   useEffect(() => {
     if (localOnly && voiceMode === 'smart' && hasWebSpeech) {
       setVoiceMode('live');
@@ -141,7 +140,7 @@ export function VoiceInputButton({
       }
 
       if (localOnly) {
-        onHint?.('Smart AI is turned off in Local-Only mode.');
+        onHint?.('Smart AI is turned off in Local Only mode.');
         setStatus('idle');
         return;
       }
@@ -251,7 +250,7 @@ export function VoiceInputButton({
 
   const startSmartRecording = useCallback(async () => {
     if (localOnly) {
-      onHint?.('Turn off Local-Only (No AI) to use Smart AI voice cleanup.');
+      onHint?.('Turn off Local Only to use Smart AI voice cleanup.');
       return;
     }
 
@@ -295,11 +294,10 @@ export function VoiceInputButton({
       return;
     }
 
-    // Decide Layer A (Live) vs Layer B (Smart AI / fallback).
     const useSmart = voiceMode === 'smart' || !hasWebSpeech;
     if (useSmart) {
       if (localOnly) {
-        onHint?.('Live dictation is unavailable here, and Smart AI is off in Local-Only mode.');
+        onHint?.('Live dictation is unavailable here, and Smart AI is off in Local Only mode.');
         return;
       }
       void startSmartRecording();
@@ -312,7 +310,7 @@ export function VoiceInputButton({
   const isTranscribing = status === 'transcribing';
 
   return (
-    <div className="flex items-center gap-1.5 shrink-0">
+    <div className="flex items-center gap-2 shrink-0">
       <button
         type="button"
         onClick={handleToggle}
@@ -326,53 +324,48 @@ export function VoiceInputButton({
         }
         aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
         aria-pressed={isListening}
-        className={`relative flex items-center gap-1.5 rounded-lg border text-[11.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
-          compact ? 'h-7 px-2' : 'h-8 px-2.5'
+        className={`relative flex items-center gap-1.5 border font-mono-signal text-[10px] uppercase tracking-[0.12em] transition-colors whitespace-nowrap disabled:opacity-55 ${
+          compact ? 'h-7 px-2' : 'h-7 px-2.5'
         } ${
           isListening
-            ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#E0F2FE] shadow-[0_0_16px_rgba(56,189,248,0.35)]'
-            : 'border-[var(--border-dim)] bg-[#11151E]/80 text-[#CBD5E1] hover:border-[var(--border-active)] hover:text-[#F1F5F9]'
+            ? 'border-[#FF4F17] bg-[#FF4F17]/15 text-[#ECEAE2]'
+            : 'border-[var(--hairline)] bg-[#171714] text-[#ECEAE2] hover:border-[var(--hairline-strong)]'
         }`}
       >
-        {isListening && (
-          <span className="pointer-events-none absolute -inset-0.5 rounded-[9px] border border-[#38BDF8]/60 animate-pulse" />
-        )}
         {isTranscribing ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#38BDF8]" />
+          <Loader2 className="h-3 w-3 animate-spin text-[#FF4F17]" />
         ) : isListening ? (
-          <Square className="h-3 w-3 fill-[#38BDF8] text-[#38BDF8]" />
+          <Square className="h-2.5 w-2.5 fill-[#FF4F17] text-[#FF4F17]" />
         ) : (
-          <Mic className="h-3.5 w-3.5 text-[#38BDF8]" />
+          <Mic className="h-3 w-3 text-[#ECEAE2]" />
         )}
         {isTranscribing ? (
-          <span>Cleaning…</span>
+          <span>WAIT</span>
         ) : isListening ? (
-          <span className="font-mono-signal text-[10.5px]">
-            Listening… {seconds}s
-          </span>
+          <span>REC {seconds}S</span>
         ) : !compact ? (
-          <span>Mic</span>
+          <span>REC</span>
         ) : null}
       </button>
 
       {showModeToggle && (
         <div
-          className="flex items-center rounded-lg border border-[var(--border-dim)] bg-[#050507]/85 p-0.5"
+          className="flex items-center border border-[var(--hairline)] bg-[#090908]"
           role="group"
           aria-label="Voice mode"
-          title="Browser dictation runs on-device in Firefox; Chrome/Safari may use their speech service. Smart AI sends audio to free demo Gemini."
+          title="Live dictation runs in-browser; Smart AI sends audio to free demo Gemini."
         >
           <button
             type="button"
             disabled={!hasWebSpeech || isListening || isTranscribing}
             onClick={() => setVoiceMode('live')}
-            className={`rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+            className={`px-2 py-1 font-mono-signal text-[10px] uppercase tracking-[0.08em] transition-colors whitespace-nowrap disabled:opacity-35 ${
               voiceMode === 'live' && hasWebSpeech
-                ? 'bg-white/10 text-[#F1F5F9]'
-                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                ? 'bg-[#ECEAE2] text-[#090908]'
+                : 'text-[#8E8B82] hover:text-[#ECEAE2]'
             }`}
           >
-            Live
+            [LIVE]
           </button>
           <button
             type="button"
@@ -380,16 +373,16 @@ export function VoiceInputButton({
             onClick={() => setVoiceMode('smart')}
             title={
               localOnly
-                ? 'Disabled while Local-Only (No AI) is active'
+                ? 'Disabled while Local Only is active'
                 : 'Smart AI sends audio to free demo Gemini'
             }
-            className={`rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
+            className={`px-2 py-1 font-mono-signal text-[10px] uppercase tracking-[0.08em] transition-colors whitespace-nowrap disabled:opacity-30 ${
               voiceMode === 'smart' && !localOnly
-                ? 'bg-[#A78BFA]/22 text-[#EDE9FE]'
-                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                ? 'bg-[#FF4F17] text-[#090908]'
+                : 'text-[#8E8B82] hover:text-[#ECEAE2]'
             }`}
           >
-            Smart AI
+            [SMART]
           </button>
         </div>
       )}
