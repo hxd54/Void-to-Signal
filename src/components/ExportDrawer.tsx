@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
   Check,
@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Link2,
   MessageSquare,
+  Upload,
   X,
 } from 'lucide-react';
 import type { EngineName, SignalGraph } from '../../shared/schema';
@@ -27,6 +28,7 @@ interface ExportDrawerProps {
   completedActionIds: Set<string>;
   engine: EngineName;
   onClose: () => void;
+  onImportFile: (file: File) => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -57,17 +59,22 @@ export function ExportDrawer({
   completedActionIds,
   engine,
   onClose,
+  onImportFile,
 }: ExportDrawerProps) {
   const [copied, setCopied] = useState(false);
   const [waCopied, setWaCopied] = useState(false);
   const [icsNote, setIcsNote] = useState<string | null>(null);
   const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'too_large' | 'error'>('idle');
   const [exportingPng, setExportingPng] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setShareStatus('idle');
     setIcsNote(null);
+    setImportError(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -111,7 +118,7 @@ export function ExportDrawer({
       setIcsNote('No unchecked actions or routines to schedule.');
     } else {
       setIcsNote(
-        `Exported ${count} ${count === 1 ? 'event' : 'events'} (actions + recurring routines).`
+        `Exported ${count} ${count === 1 ? 'event' : 'events'} (actions and recurring routines).`
       );
     }
   };
@@ -141,102 +148,124 @@ export function ExportDrawer({
     }
   };
 
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportError(null);
+    setImporting(true);
+    try {
+      const result = await onImportFile(file);
+      if (!result.ok) {
+        setImportError(result.error);
+      }
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#090908]/70"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0B0B0A]/65 md:items-stretch md:justify-end"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-drawer-title"
     >
       <div
-        className="animate-drawer-in flex h-full w-full max-w-[460px] flex-col border-l border-[var(--hairline-strong)] bg-[#121210]"
+        className="animate-drawer-in flex w-full max-h-[84dvh] flex-col rounded-t-[20px] border-t border-[var(--hairline-strong)] bg-[#1C1C1A] pb-[max(16px,env(safe-area-inset-bottom))] md:h-full md:max-h-none md:max-w-[440px] md:rounded-none md:rounded-l-[16px] md:border-t-0 md:border-l md:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-[#F4F2EC]/20 md:hidden" aria-hidden="true" />
         <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div className="min-w-0">
             <h2
               id="export-drawer-title"
-              className="font-editorial text-[26px] leading-none text-[#ECEAE2]"
+              className="text-[19px] font-semibold tracking-[-0.015em] text-[#F4F2EC]"
             >
-              Print &amp; <span className="italic">Export</span>
+              Export &amp; Backup
             </h2>
-            <p className="mt-1 font-mono-signal text-[10px] uppercase tracking-[0.16em] text-[#8E8B82]">
-              ENGINE: <span className="text-[#ECEAE2]">{engine.toUpperCase()}</span>
+            <p className="mt-0.5 font-mono-signal text-[11px] text-[#9D9A91]">
+              engine: <span className="text-[#F4F2EC]">{engine}</span>
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="instrument-ghost-btn flex h-8 w-8 shrink-0 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
-            aria-label="Close export drawer"
+            className="warm-ghost-btn flex h-10 w-10 md:h-9 md:w-9 shrink-0 items-center justify-center rounded-[10px] text-[#9D9A91] hover:text-[#F4F2EC]"
+            aria-label="Close export and backup"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
-        <div className="flex flex-1 flex-col gap-5 overflow-y-auto signal-scroll p-5">
+        <div className="flex flex-1 flex-col gap-5 overflow-y-auto soft-scroll p-5">
           {/* Summary */}
           <div className="border-b border-[var(--hairline)] pb-4">
-            <p className="font-editorial text-[22px] leading-tight text-[#ECEAE2]">{graph.title}</p>
-            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8E8B82]">{graph.summary}</p>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#8E8B82]">
-              <span>{String(graph.clusters.length).padStart(2, '0')} groups</span>
-              <span>{String(graph.nodes.length).padStart(2, '0')} slips</span>
-              <span>{String(graph.edges.length).padStart(2, '0')} links</span>
+            <p className="text-[17px] font-semibold leading-snug text-[#F4F2EC]">{graph.title}</p>
+            <p className="mt-1 text-[13.5px] leading-relaxed text-[#9D9A91]">{graph.summary}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9D9A91]">
+              <span className="font-mono-signal">{graph.clusters.length} groups</span>
+              <span>·</span>
+              <span className="font-mono-signal">{graph.nodes.length} items</span>
+              <span>·</span>
+              <span className="font-mono-signal">{graph.edges.length} links</span>
               {actionNodes.length > 0 && (
-                <span className="text-[#A3B18A]">
-                  Cleared {doneCount}/{actionNodes.length}
-                </span>
+                <>
+                  <span>·</span>
+                  <span className="font-mono-signal text-[#5EA88A]">
+                    {doneCount}/{actionNodes.length} done
+                  </span>
+                </>
               )}
             </div>
           </div>
 
           {/* Export action buttons */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={handleExportPng}
                 disabled={exportingPng}
-                className="instrument-primary-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] font-medium uppercase tracking-[0.12em] disabled:opacity-50"
+                className="warm-primary-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13.5px] font-medium disabled:opacity-50"
               >
-                <ImageIcon className="h-3.5 w-3.5" />
-                {exportingPng ? 'Printing…' : 'Studio PNG'}
+                <ImageIcon className="h-4 w-4" />
+                {exportingPng ? 'Saving…' : 'Download PNG'}
               </button>
               <button
                 type="button"
                 onClick={() => downloadJsonExport(graph, completedActionIds, engine)}
-                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] uppercase tracking-[0.12em]"
+                className="warm-ghost-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13.5px] font-medium"
               >
-                <FileJson className="h-3.5 w-3.5 text-[#8E8B82]" />
+                <FileJson className="h-4 w-4 text-[#9D9A91]" />
                 JSON File
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={handleExportIcs}
                 disabled={pendingCount === 0}
-                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10px] uppercase tracking-[0.08em] disabled:opacity-40"
+                className="warm-ghost-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13px] font-medium disabled:opacity-40"
               >
-                <CalendarPlus className="h-3.5 w-3.5 text-[#A3B18A]" />
-                Export .ics
+                <CalendarPlus className="h-4 w-4 text-[#5EA88A]" />
+                Calendar (.ics)
               </button>
               <button
                 type="button"
                 onClick={handleCopyWhatsApp}
-                className="instrument-ghost-btn flex h-10 items-center justify-center gap-2 px-3 font-mono-signal text-[10px] uppercase tracking-[0.08em]"
+                className="warm-ghost-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13px] font-medium"
               >
                 {waCopied ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-[#A3B18A]" />
+                    <Check className="h-4 w-4 text-[#5EA88A]" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <MessageSquare className="h-3.5 w-3.5 text-[#8E8B82]" />
+                    <MessageSquare className="h-4 w-4 text-[#9D9A91]" />
                     WhatsApp List
                   </>
                 )}
@@ -244,36 +273,65 @@ export function ExportDrawer({
             </div>
 
             {icsNote && (
-              <p className="border-l-2 border-[#A3B18A] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#A3B18A]">
+              <p className="rounded-[10px] border border-[#5EA88A]/30 bg-[#5EA88A]/10 px-3.5 py-2.5 text-[12.5px] text-[#5EA88A]">
                 {icsNote}
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={handleShareLink}
-              className="instrument-ghost-btn flex h-10 w-full items-center justify-center gap-2 px-3 font-mono-signal text-[10.5px] uppercase tracking-[0.12em]"
-            >
-              {shareStatus === 'copied' ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#A3B18A]" />
-                  Share Link Copied
-                </>
-              ) : (
-                <>
-                  <Link2 className="h-3.5 w-3.5 text-[#FF4F17]" />
-                  Copy Share Link
-                </>
-              )}
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleShareLink}
+                className="warm-ghost-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13px] font-medium"
+              >
+                {shareStatus === 'copied' ? (
+                  <>
+                    <Check className="h-4 w-4 text-[#5EA88A]" />
+                    Link Copied
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-4 w-4 text-[#F26430]" />
+                    Share Link
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="warm-ghost-btn flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] px-3 text-[13px] font-medium disabled:opacity-50"
+              >
+                <Upload className="h-4 w-4 text-[#9D9A91]" />
+                {importing ? 'Importing…' : 'Import JSON'}
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleFileChange(e)}
+              className="sr-only"
+              aria-label="Import Void to Signal JSON file"
+            />
+
+            {importError && (
+              <p
+                role="alert"
+                className="rounded-[10px] border border-[#D96B6B]/35 bg-[#D96B6B]/10 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#F4F2EC]"
+              >
+                {importError}
+              </p>
+            )}
 
             {shareStatus === 'too_large' && (
-              <p className="border-l-2 border-[#FF4F17] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#ECEAE2]">
-                Too large for a URL link — use JSON File or Studio PNG instead.
+              <p className="rounded-[10px] border border-[#F26430]/35 bg-[#F26430]/10 px-3.5 py-2.5 text-[12.5px] text-[#F4F2EC]">
+                Too large for a link — try JSON File or Download PNG instead.
               </p>
             )}
             {shareStatus === 'error' && (
-              <p className="border-l-2 border-[#FF4F17] bg-[#171714] px-3 py-2 font-mono-signal text-[10.5px] text-[#ECEAE2]">
+              <p className="rounded-[10px] border border-[#D96B6B]/35 bg-[#D96B6B]/10 px-3.5 py-2.5 text-[12.5px] text-[#F4F2EC]">
                 Could not copy link automatically. Try JSON File instead.
               </p>
             )}
@@ -282,28 +340,26 @@ export function ExportDrawer({
           {/* Markdown outline */}
           <div className="flex flex-1 flex-col">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono-signal text-[9.5px] uppercase tracking-[0.16em] text-[#8E8B82]">
-                Markdown Sheet
-              </span>
+              <span className="text-[13px] font-medium text-[#9D9A91]">Markdown</span>
               <button
                 type="button"
                 onClick={handleCopyMarkdown}
-                className="instrument-ghost-btn flex items-center gap-1.5 px-2.5 py-1 font-mono-signal text-[10px] uppercase tracking-[0.1em]"
+                className="warm-ghost-btn flex min-h-[34px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium"
               >
                 {copied ? (
                   <>
-                    <Check className="h-3 w-3 text-[#A3B18A]" />
+                    <Check className="h-3.5 w-3.5 text-[#5EA88A]" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3 w-3 text-[#8E8B82]" />
+                    <Copy className="h-3.5 w-3.5 text-[#9D9A91]" />
                     Copy
                   </>
                 )}
               </button>
             </div>
-            <pre className="min-h-[200px] flex-1 overflow-auto signal-scroll border border-[var(--hairline)] bg-[#090908] p-4 font-mono-signal text-[11px] leading-relaxed text-[#ECEAE2]/88 whitespace-pre-wrap">
+            <pre className="min-h-[160px] flex-1 overflow-auto soft-scroll rounded-[12px] border border-[var(--hairline)] bg-[#141413] p-4 font-mono-signal text-[11.5px] leading-relaxed text-[#F4F2EC]/88 whitespace-pre-wrap">
               {markdown}
             </pre>
           </div>

@@ -1,30 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Maximize2, Minimize2, Plus, X } from 'lucide-react';
+import { ArrowRight, Maximize2, Minimize2, Plus, ShieldCheck, Upload, X } from 'lucide-react';
 import {
-  KIND_CODE_MAP,
+  KIND_COLOR_MAP,
+  KIND_LABEL_MAP,
   MAX_RAW_TEXT_LENGTH,
   type SignalKind,
 } from '../../shared/schema';
 import { DEFAULT_BRAIN_DUMP, PRESET_DUMPS } from '../utils/storage';
 import { parseTaggedFragment, splitFragments } from '../utils/localClusterer';
 import { VoiceInputButton } from './VoiceInputButton';
-import { DraftingCropFrame, FilmGrainOverlay } from './DarkroomChrome';
+import { FilmGrainOverlay } from './DarkroomChrome';
 
 type SelectorMode = 'auto' | Exclude<SignalKind, 'signal'>;
 
-const SELECTOR_OPTIONS: Array<{ id: SelectorMode; code: string; label: string }> = [
-  { id: 'auto', code: 'AUTO', label: 'Auto' },
-  { id: 'idea', code: 'IDEA', label: 'Idea' },
-  { id: 'action', code: 'ACT', label: 'Action' },
-  { id: 'routine', code: 'RTN', label: 'Routine' },
-  { id: 'question', code: 'QST', label: 'Question' },
-  { id: 'blocker', code: 'BLK', label: 'Blocker' },
-];
-
-const PROCESS_STEPS = [
-  { num: '01', label: 'POUR' },
-  { num: '02', label: 'ILLUMINATE' },
-  { num: '03', label: 'ALIGN' },
+const SELECTOR_OPTIONS: Array<{ id: SelectorMode; label: string; color?: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'action', label: 'Action', color: KIND_COLOR_MAP.action },
+  { id: 'routine', label: 'Routine', color: KIND_COLOR_MAP.routine },
+  { id: 'idea', label: 'Idea', color: KIND_COLOR_MAP.idea },
+  { id: 'question', label: 'Question', color: KIND_COLOR_MAP.question },
+  { id: 'blocker', label: 'Blocker', color: KIND_COLOR_MAP.blocker },
 ];
 
 interface IntroScreenProps {
@@ -39,6 +34,7 @@ interface IntroScreenProps {
   onEnterVoid: (text: string) => void;
   onOrganizeNow: (text: string) => void;
   onResumeLastMap: () => void;
+  onRestoreFile: (file: File) => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
 }
 
 export function IntroScreen({
@@ -53,29 +49,48 @@ export function IntroScreen({
   onEnterVoid,
   onOrganizeNow,
   onResumeLastMap,
+  onRestoreFile,
 }: IntroScreenProps) {
   const [draft, setDraft] = useState(initialText);
   const [selectedType, setSelectedType] = useState<SelectorMode>('auto');
   const [quickLine, setQuickLine] = useState('');
   const [interimText, setInterimText] = useState('');
   const [voiceHint, setVoiceHint] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const leftRef = useRef<HTMLDivElement | null>(null);
-  const targetRef = useRef({ x: 320, y: 340 });
-  const currentRef = useRef({ x: 320, y: 340 });
+  const targetRef = useRef({ x: 500, y: 220 });
+  const currentRef = useRef({ x: 500, y: 220 });
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleRestoreChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoreError(null);
+    setRestoring(true);
+    try {
+      const result = await onRestoreFile(file);
+      if (!result.ok) {
+        setRestoreError(result.error);
+      }
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   useEffect(() => {
     setDraft(initialText);
   }, [initialText]);
 
-  // Subtle warm tungsten cursor glow gliding behind the left anchor column.
+  // Soft warm tungsten glow drifting gently behind the heading.
   useEffect(() => {
-    const el = leftRef.current;
+    const el = rootRef.current;
     if (!el) return;
-    targetRef.current = { x: el.clientWidth * 0.42, y: el.clientHeight * 0.44 };
+    targetRef.current = { x: el.clientWidth * 0.5, y: Math.min(260, el.clientHeight * 0.3) };
     currentRef.current = { ...targetRef.current };
     el.style.setProperty('--torch-x', `${currentRef.current.x}px`);
     el.style.setProperty('--torch-y', `${currentRef.current.y}px`);
@@ -84,8 +99,8 @@ export function IntroScreen({
 
     let rafId = 0;
     const tick = () => {
-      currentRef.current.x += (targetRef.current.x - currentRef.current.x) * 0.12;
-      currentRef.current.y += (targetRef.current.y - currentRef.current.y) * 0.12;
+      currentRef.current.x += (targetRef.current.x - currentRef.current.x) * 0.1;
+      currentRef.current.y += (targetRef.current.y - currentRef.current.y) * 0.1;
       el.style.setProperty('--torch-x', `${currentRef.current.x.toFixed(1)}px`);
       el.style.setProperty('--torch-y', `${currentRef.current.y.toFixed(1)}px`);
       rafId = requestAnimationFrame(tick);
@@ -95,11 +110,11 @@ export function IntroScreen({
   }, [reducedMotion]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = leftRef.current?.getBoundingClientRect();
+    const rect = rootRef.current?.getBoundingClientRect();
     if (!rect) return;
     targetRef.current = {
-      x: Math.max(-80, Math.min(rect.width + 80, e.clientX - rect.left)),
-      y: Math.max(-80, Math.min(rect.height + 80, e.clientY - rect.top)),
+      x: Math.max(-60, Math.min(rect.width + 60, e.clientX - rect.left)),
+      y: Math.max(-60, Math.min(rect.height + 60, e.clientY - rect.top)),
     };
   };
 
@@ -188,35 +203,61 @@ export function IntroScreen({
     <div
       ref={rootRef}
       onPointerMove={handlePointerMove}
-      className="relative flex h-[100dvh] w-full flex-col overflow-y-auto signal-scroll bg-[#090908] text-[#ECEAE2]"
+      className="relative flex h-[100dvh] w-full flex-col overflow-y-auto soft-scroll bg-[#0B0B0A] text-[#F4F2EC]"
     >
-      {/* Static analog film grain & Swiss 1px registration frame */}
       <FilmGrainOverlay />
-      <DraftingCropFrame inset={12} />
 
-      {/* Top instrument header bar */}
-      <header className="relative z-20 flex shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] px-6 py-3.5 sm:px-9">
-        <div className="flex items-center gap-3 font-mono-signal text-[10.5px] uppercase tracking-[0.2em] text-[#8E8B82]">
-          <span className="text-[#ECEAE2]">HXD</span>
-          <span aria-hidden="true">/</span>
-          <span className="hidden sm:inline">Field Instrument 01</span>
-          <span className="sm:hidden">FI-01</span>
-        </div>
+      {/* Gentle warm tungsten halo gliding behind the headline */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0"
+        style={{
+          background: reducedMotion
+            ? 'radial-gradient(560px circle at 50% 24%, rgba(255, 246, 224, 0.11), rgba(242, 100, 48, 0.03) 45%, transparent 72%)'
+            : 'radial-gradient(520px circle at var(--torch-x, 50%) var(--torch-y, 26%), rgba(255, 246, 224, 0.14), rgba(242, 100, 48, 0.025) 42%, transparent 72%)',
+        }}
+      />
+
+      {/* Minimal top strip */}
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-[max(14px,env(safe-area-inset-top))] sm:px-8 sm:pt-6">
+        <span className="text-[13px] font-medium tracking-tight text-[#9D9A91] whitespace-nowrap">
+          HXD
+        </span>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={restoring}
+            onClick={() => restoreInputRef.current?.click()}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-medium text-[#9D9A91] transition-colors hover:text-[#F4F2EC] disabled:opacity-50 whitespace-nowrap warm-focus"
+          >
+            <Upload className="h-3.5 w-3.5 shrink-0" />
+            <span className="sm:hidden">{restoring ? 'Restoring…' : 'Restore'}</span>
+            <span className="hidden sm:inline">
+              {restoring ? 'Restoring…' : 'Restore from backup'}
+            </span>
+          </button>
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleRestoreChange(e)}
+            className="sr-only"
+            aria-label="Restore Void to Signal backup file"
+          />
           {hasSavedMap && (
             <button
               type="button"
               onClick={onResumeLastMap}
-              className="instrument-ghost-btn flex h-8 items-center gap-2 px-3 font-mono-signal text-[10.5px] uppercase tracking-[0.12em] whitespace-nowrap"
+              className="warm-ghost-btn flex min-h-[40px] items-center gap-2 px-3.5 text-[13px] font-medium whitespace-nowrap warm-focus"
             >
               <span>Resume</span>
               {savedMapTitle && (
-                <span className="hidden md:inline max-w-[140px] truncate text-[#8E8B82] normal-case tracking-normal">
+                <span className="hidden sm:inline max-w-[140px] truncate text-[#9D9A91] font-normal">
                   · {savedMapTitle}
                 </span>
               )}
-              <ArrowUpRight className="h-3 w-3 text-[#FF4F17]" />
+              <ArrowRight className="h-3.5 w-3.5 text-[#F26430]" />
             </button>
           )}
           <button
@@ -224,291 +265,270 @@ export function IntroScreen({
             onClick={onToggleFullscreen}
             aria-pressed={isFullscreen}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-            className="instrument-ghost-btn flex h-8 w-8 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
+            title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+            className="warm-ghost-btn hidden sm:flex h-10 w-10 items-center justify-center text-[#9D9A91] hover:text-[#F4F2EC] warm-focus"
           >
             {isFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
+              <Minimize2 className="h-4 w-4" />
             ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
+              <Maximize2 className="h-4 w-4" />
             )}
           </button>
         </div>
       </header>
 
-      {/* Main asymmetric two-column Swiss split */}
-      <div className="relative z-10 grid flex-1 grid-cols-1 lg:grid-cols-12">
-        {/* LEFT COLUMN: Atmospheric editorial anchor with warm tungsten cursor glow */}
-        <section
-          ref={leftRef}
-          className="relative flex flex-col justify-between overflow-hidden border-b border-[var(--hairline)] px-6 py-8 sm:px-9 lg:col-span-5 lg:border-b-0 lg:border-r lg:py-12"
-        >
-          {/* Warm tungsten optical wash */}
+      {restoreError && (
+        <div className="relative z-10 mx-auto mt-1 w-full max-w-[640px] px-4 sm:px-6">
           <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
-            style={{
-              background: reducedMotion
-                ? 'radial-gradient(480px circle at 38% 42%, rgba(255, 244, 214, 0.13), rgba(217, 130, 54, 0.04) 45%, transparent 72%)'
-                : 'radial-gradient(440px circle at var(--torch-x, 42%) var(--torch-y, 44%), rgba(255, 244, 214, 0.16), rgba(217, 130, 54, 0.045) 42%, transparent 72%)',
-            }}
-          />
-
-          <div className="relative z-10 flex items-center gap-2 font-mono-signal text-[10px] uppercase tracking-[0.22em] text-[#8E8B82]">
-            <span className="inline-block h-1.5 w-1.5 bg-[#FF4F17]" aria-hidden="true" />
-            <span>Optical Darkroom · Spatial Index</span>
-          </div>
-
-          <div className="relative z-10 my-8 lg:my-0">
-            <h1 className="font-editorial leading-[0.88] text-[clamp(3.6rem,7.8vw,6.8rem)] select-none">
-              <span className="block font-normal text-[#8E8B82]/85">Void</span>
-              <span className="my-2 flex items-center gap-3 pl-1" aria-hidden="true">
-                <span className="h-px w-16 sm:w-24 bg-[#ECEAE2]/35" />
-                <span className="h-1.5 w-1.5 bg-[#FF4F17]" />
-              </span>
-              <span className="block italic text-[#ECEAE2]">Signal</span>
-            </h1>
-
-            <p className="mt-6 max-w-[340px] text-[14px] leading-[1.6] text-[#8E8B82]">
-              Scatter unformed thoughts across matte darkness, sweep warm light to inspect links, and align them into clear action slips.
-            </p>
-          </div>
-
-          {/* Vertical numbered 3-step index */}
-          <ol className="relative z-10 space-y-2 border-t border-[var(--hairline)] pt-5 font-mono-signal text-[11px] uppercase tracking-[0.18em]">
-            {PROCESS_STEPS.map((step) => (
-              <li key={step.num} className="flex items-center gap-4">
-                <span className="text-[#8E8B82]">{step.num}</span>
-                <span className="h-px w-5 bg-[var(--hairline-strong)]" aria-hidden="true" />
-                <span className="text-[#ECEAE2]">{step.label}</span>
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        {/* RIGHT COLUMN: Ruled flat drafting desk input */}
-        <section className="relative flex flex-col justify-between bg-[#0C0C0A] px-6 py-7 sm:px-10 lg:col-span-7 lg:py-11">
-          <div className="flex flex-1 flex-col justify-center">
-            {/* Ruled top strip: title + voice toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
-              <div className="flex items-center gap-2.5 font-mono-signal text-[10.5px] uppercase tracking-[0.18em] text-[#8E8B82]">
-                <span>01</span>
-                <span>—</span>
-                <span className="text-[#ECEAE2]">Input Sheet</span>
-              </div>
-              <VoiceInputButton
-                localOnly={localOnly}
-                onFinalText={handleVoiceFinalText}
-                onInterimText={setInterimText}
-                onHint={setVoiceHint}
-              />
-            </div>
-
-            {/* Removable tagged slip chips */}
-            {taggedLines.length > 0 && (
-              <div className="mt-3 flex max-h-[84px] flex-wrap gap-1.5 overflow-y-auto signal-scroll border-b border-[var(--hairline)] pb-3">
-                {taggedLines.slice(0, 14).map((item) => (
-                  <span
-                    key={`${item.lineIndex}-${item.text.slice(0, 12)}`}
-                    className={`inline-flex max-w-full items-center gap-1.5 border px-2 py-0.5 text-[11.5px] ${
-                      item.kind === 'blocker'
-                        ? 'border-[#FF4F17]/55 bg-[#FF4F17]/10 text-[#ECEAE2]'
-                        : 'border-[var(--hairline)] bg-[#171714] text-[#ECEAE2]'
-                    }`}
-                  >
-                    <span
-                      className={`font-mono-signal text-[9.5px] uppercase tracking-[0.08em] ${
-                        item.kind === 'blocker' ? 'text-[#FF4F17]' : 'text-[#8E8B82]'
-                      }`}
-                    >
-                      [{KIND_CODE_MAP[item.kind]}]
-                    </span>
-                    <span className="max-w-[180px] truncate">{item.text}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeTaggedLine(item.lineIndex)}
-                      className="text-[#8E8B82] hover:text-[#FF4F17]"
-                      aria-label={`Remove ${item.text}`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-                {taggedLines.length > 14 && (
-                  <span className="self-center px-1 font-mono-signal text-[10px] text-[#8E8B82]">
-                    +{taggedLines.length - 14}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Flat ruled textarea — zero outer card shadow, sharp hairline bottom rule */}
-            <textarea
-              ref={textareaRef}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value.slice(0, MAX_RAW_TEXT_LENGTH))}
-              maxLength={MAX_RAW_TEXT_LENGTH}
-              rows={7}
-              placeholder="Pour out what's on your mind — errands, weekend plans, goals, random ideas, things you're stuck on..."
-              className="min-h-[168px] w-full resize-y border-0 border-b border-[var(--hairline)] bg-transparent py-4 text-[14.5px] leading-[1.65] text-[#ECEAE2] placeholder-[#8E8B82]/55 outline-none transition-colors focus:border-[#ECEAE2]/50 signal-scroll sm:min-h-[210px]"
-              aria-label="Brain-dump thoughts input"
-            />
-
-            {/* Interim speech line or voice status */}
-            {(interimText || voiceHint) && (
-              <div className="mt-2.5 border-l-2 border-[#FF4F17] bg-[#171714] px-3 py-1.5 font-mono-signal text-[11px] text-[#ECEAE2]">
-                {interimText ? (
-                  <span>LIVE: {interimText}</span>
-                ) : (
-                  <span className="text-[#8E8B82]">{voiceHint}</span>
-                )}
-              </div>
-            )}
-
-            {/* Bracketed inline type selector & counter */}
-            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div
-                className="flex flex-wrap items-center gap-1"
-                role="group"
-                aria-label="Thought type selector"
-              >
-                {SELECTOR_OPTIONS.map((opt) => {
-                  const active = selectedType === opt.id;
-                  const isBlocker = opt.id === 'blocker';
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleSelectType(opt.id)}
-                      aria-pressed={active}
-                      className={`px-2 py-1 font-mono-signal text-[10.5px] uppercase tracking-[0.08em] transition-colors border whitespace-nowrap ${
-                        active
-                          ? isBlocker
-                            ? 'border-[#FF4F17] bg-[#FF4F17]/15 text-[#FF4F17]'
-                            : 'border-[#ECEAE2] bg-[#ECEAE2] text-[#090908]'
-                          : 'border-transparent text-[#8E8B82] hover:border-[var(--hairline)] hover:text-[#ECEAE2]'
-                      }`}
-                    >
-                      [{opt.code}]
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="font-mono-signal text-[10.5px] text-[#8E8B82]">
-                <span>{String(fragmentCount).padStart(2, '0')} ITEMS</span>
-                <span className="mx-2 text-[#ECEAE2]/20">/</span>
-                <span className={charCount >= MAX_RAW_TEXT_LENGTH ? 'text-[#FF4F17]' : ''}>
-                  {charCount.toLocaleString()}/{MAX_RAW_TEXT_LENGTH.toLocaleString()}
-                </span>
-              </div>
-            </div>
-
-            {/* Single tagged entry row when a non-AUTO code is active */}
-            {selectedType !== 'auto' && (
-              <div className="mt-3 flex items-center gap-2 border-y border-[var(--hairline)] bg-[#121210] px-2.5 py-2">
-                <span
-                  className={`shrink-0 font-mono-signal text-[10px] uppercase tracking-[0.1em] ${
-                    selectedType === 'blocker' ? 'text-[#FF4F17]' : 'text-[#ECEAE2]'
-                  }`}
-                >
-                  [{KIND_CODE_MAP[selectedType]}]
-                </span>
-                <input
-                  ref={quickInputRef}
-                  type="text"
-                  value={quickLine}
-                  onChange={(e) => setQuickLine(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      appendTaggedThought();
-                    }
-                  }}
-                  placeholder={`Type a ${selectedType} and press Enter…`}
-                  className="min-w-0 flex-1 bg-transparent text-[13px] text-[#ECEAE2] placeholder-[#8E8B82]/55 outline-none"
-                  aria-label={`Add tagged ${selectedType}`}
-                />
-                <button
-                  type="button"
-                  onClick={appendTaggedThought}
-                  disabled={!quickLine.trim()}
-                  className="instrument-ghost-btn flex h-7 items-center gap-1 px-2.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="h-3 w-3" />
-                  Add
-                </button>
-              </div>
-            )}
-
-            {/* Subtle preset text links */}
-            <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono-signal text-[10.5px]">
-              <span className="uppercase tracking-[0.16em] text-[#8E8B82]/75">Samples:</span>
-              {PRESET_DUMPS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => setDraft(preset.text)}
-                  className="border-b border-transparent pb-0.5 text-[#ECEAE2]/75 transition-colors hover:border-[#FF4F17] hover:text-[#ECEAE2] whitespace-nowrap"
-                >
-                  {preset.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setDraft('')}
-                className="border-b border-transparent pb-0.5 text-[#8E8B82] transition-colors hover:border-[#FF4F17] hover:text-[#FF4F17] whitespace-nowrap"
-              >
-                Clear
-              </button>
-            </div>
-
-            {/* Sharp primary & secondary action row */}
-            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:items-stretch">
-              <button
-                type="button"
-                onClick={handleEnterClick}
-                disabled={overLimit}
-                className="instrument-primary-btn flex h-12 flex-1 items-center justify-center gap-2.5 px-6 font-mono-signal text-[11.5px] font-medium uppercase tracking-[0.16em] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
-              >
-                <span>{draft.trim() ? 'Enter the Void' : 'Enter the Void · Daily Reset'}</span>
-                <ArrowUpRight className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleOrganizeClick}
-                disabled={overLimit}
-                className="instrument-ghost-btn flex h-12 items-center justify-center gap-2 px-6 font-mono-signal text-[11px] uppercase tracking-[0.16em] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
-              >
-                Organize Now
-              </button>
-            </div>
-          </div>
-
-          {/* Bottom quiet hairline footer */}
-          <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--hairline)] pt-4">
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-[10px] border border-[#D96B6B]/35 bg-[#1C1C1A] px-3.5 py-2.5 text-[12.5px] text-[#F4F2EC]"
+          >
+            <span>{restoreError}</span>
             <button
               type="button"
-              onClick={onToggleLocalOnly}
-              aria-pressed={localOnly}
-              className={`flex h-7 items-center gap-2 border px-2.5 font-mono-signal text-[10px] uppercase tracking-[0.14em] transition-colors whitespace-nowrap shrink-0 ${
-                localOnly
-                  ? 'border-[#A3B18A] bg-[#A3B18A]/12 text-[#A3B18A]'
-                  : 'border-[var(--hairline)] text-[#8E8B82] hover:border-[var(--hairline-strong)] hover:text-[#ECEAE2]'
-              }`}
+              onClick={() => setRestoreError(null)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-[#9D9A91] hover:text-[#F4F2EC]"
+              aria-label="Dismiss restore error"
             >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Calm, centered single-column workspace */}
+      <div className="relative z-10 mx-auto flex w-full max-w-[640px] flex-1 flex-col justify-center px-4 pb-[max(24px,env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pb-10 sm:pt-6">
+        <div className="text-center">
+          <h1 className="font-brand text-[clamp(3rem,11vw,5.25rem)] leading-[0.94] text-[#F4F2EC] text-balance select-none">
+            <span className="text-[#9D9A91]">Void</span>
+            <span className="mx-2.5 inline-block text-[0.5em] text-[#F26430] align-middle">→</span>
+            <span className="italic">Signal</span>
+          </h1>
+          <p className="mx-auto mt-3.5 max-w-[460px] text-[15px] leading-[1.55] text-[#9D9A91] sm:text-[16px]">
+            Write or speak messy thoughts. Shine a light. Turn them into a clear plan.
+          </p>
+          <p className="mt-2.5 text-[12.5px] tracking-[0.04em] text-[#9D9A91]/70">
+            Dump <span className="mx-1.5" aria-hidden="true">·</span> Illuminate{' '}
+            <span className="mx-1.5" aria-hidden="true">·</span> Organize
+          </p>
+        </div>
+
+        {/* One clean elevated writing surface */}
+        <div className="mt-7 rounded-[14px] border border-[var(--hairline)] bg-[#1C1C1A] p-3.5 sm:mt-9 sm:p-5">
+          {/* Toolbar: Voice controls + count */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--hairline)] pb-3">
+            <VoiceInputButton
+              localOnly={localOnly}
+              onFinalText={handleVoiceFinalText}
+              onInterimText={setInterimText}
+              onHint={setVoiceHint}
+            />
+            <span className="font-num text-[11.5px] text-[#9D9A91]">
+              {fragmentCount} {fragmentCount === 1 ? 'thought' : 'thoughts'}
+              {charCount > 0 && (
+                <>
+                  <span className="mx-1.5 text-[#F4F2EC]/20">·</span>
+                  <span className={charCount >= MAX_RAW_TEXT_LENGTH ? 'text-[#D96B6B]' : ''}>
+                    {charCount.toLocaleString()}/{MAX_RAW_TEXT_LENGTH.toLocaleString()}
+                  </span>
+                </>
+              )}
+            </span>
+          </div>
+
+          {/* Removable tagged thoughts */}
+          {taggedLines.length > 0 && (
+            <div className="mt-3 flex max-h-[88px] flex-wrap gap-1.5 overflow-y-auto soft-scroll border-b border-[var(--hairline)] pb-3">
+              {taggedLines.slice(0, 14).map((item) => (
+                <span
+                  key={`${item.lineIndex}-${item.text.slice(0, 12)}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] border border-[var(--hairline)] bg-[#141413] px-2.5 py-1 text-[12px] text-[#F4F2EC]"
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: KIND_COLOR_MAP[item.kind] }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[#9D9A91]">{KIND_LABEL_MAP[item.kind]}</span>
+                  <span className="max-w-[160px] truncate">{item.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeTaggedLine(item.lineIndex)}
+                    className="ml-0.5 text-[#9D9A91] hover:text-[#F26430]"
+                    aria-label={`Remove ${item.text}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </span>
+              ))}
+              {taggedLines.length > 14 && (
+                <span className="self-center px-1 font-num text-[11px] text-[#9D9A91]">
+                  +{taggedLines.length - 14}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Spacious textarea (16px on mobile to prevent iOS zoom) */}
+          <textarea
+            ref={textareaRef}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value.slice(0, MAX_RAW_TEXT_LENGTH))}
+            maxLength={MAX_RAW_TEXT_LENGTH}
+            rows={6}
+            placeholder="Pour out what's on your mind — errands, weekend plans, goals, random ideas, things you're stuck on..."
+            className="min-h-[150px] w-full resize-y border-0 bg-transparent py-3.5 text-base leading-[1.6] text-[#F4F2EC] placeholder-[#9D9A91]/60 outline-none soft-scroll sm:min-h-[176px] sm:text-[15.5px]"
+            aria-label="Write your thoughts"
+          />
+
+          {/* Live voice feedback */}
+          {(interimText || voiceHint) && (
+            <div className="mb-3 rounded-[8px] border border-[var(--hairline)] bg-[#141413] px-3 py-2 text-[13px] text-[#F4F2EC]">
+              {interimText ? (
+                <span>{interimText}</span>
+              ) : (
+                <span className="text-[#9D9A91]">{voiceHint}</span>
+              )}
+            </div>
+          )}
+
+          {/* Calm category tag buttons */}
+          <div
+            className="flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline)] pt-3"
+            role="group"
+            aria-label="Tag a thought type"
+          >
+            {SELECTOR_OPTIONS.map((opt) => {
+              const active = selectedType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSelectType(opt.id)}
+                  aria-pressed={active}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border px-2.5 text-[12.5px] font-medium transition-colors whitespace-nowrap sm:min-h-[32px] ${
+                    active
+                      ? 'border-[var(--hairline-strong)] bg-[#2A2A26] text-[#F4F2EC]'
+                      : 'border-transparent text-[#9D9A91] hover:bg-[#232320] hover:text-[#F4F2EC]'
+                  }`}
+                >
+                  {opt.color && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: opt.color }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Inline quick-add line when a specific type is selected */}
+          {selectedType !== 'auto' && (
+            <div className="mt-2.5 flex items-center gap-2 rounded-[10px] border border-[var(--hairline)] bg-[#141413] px-3 py-1.5">
               <span
-                className={`h-1.5 w-1.5 ${localOnly ? 'bg-[#A3B18A]' : 'bg-[#8E8B82]/50'}`}
+                className="h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: KIND_COLOR_MAP[selectedType] }}
                 aria-hidden="true"
               />
-              Local Only {localOnly ? '[ON]' : '[OFF]'}
-            </button>
+              <input
+                ref={quickInputRef}
+                type="text"
+                value={quickLine}
+                onChange={(e) => setQuickLine(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    appendTaggedThought();
+                  }
+                }}
+                placeholder={`Add a ${KIND_LABEL_MAP[selectedType].toLowerCase()}…`}
+                className="min-w-0 flex-1 bg-transparent py-1 text-base text-[#F4F2EC] placeholder-[#9D9A91]/60 outline-none sm:text-[14px]"
+                aria-label={`Add a ${KIND_LABEL_MAP[selectedType]}`}
+              />
+              <button
+                type="button"
+                onClick={appendTaggedThought}
+                disabled={!quickLine.trim()}
+                className="warm-ghost-btn flex h-9 items-center gap-1 px-3 text-[12.5px] font-medium disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
+          )}
 
-            <p className="max-w-[520px] font-mono-signal text-[9.5px] leading-relaxed text-[#8E8B82]">
-              Free demo AI may process text or Smart AI audio — avoid private data. Live dictation runs in-browser.
+          {/* Primary actions */}
+          <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+            <button
+              type="button"
+              onClick={handleEnterClick}
+              disabled={overLimit}
+              className="warm-primary-btn flex min-h-[48px] flex-1 items-center justify-center gap-2 px-5 text-[14.5px] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap warm-focus"
+            >
+              <span>{draft.trim() ? 'Enter the Void' : 'Enter the Void'}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleOrganizeClick}
+              disabled={overLimit}
+              className="warm-ghost-btn flex min-h-[48px] items-center justify-center gap-2 px-5 text-[14px] font-medium disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap warm-focus"
+            >
+              Organize Now
+            </button>
+          </div>
+          {!draft.trim() && (
+            <p className="mt-2 text-center text-[12px] text-[#9D9A91]/75">
+              Empty? Starting loads the Daily Reset example so you can try it immediately.
             </p>
-          </footer>
-        </section>
+          )}
+        </div>
+
+        {/* Quiet preset links below the card */}
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[13px]">
+          <span className="text-[#9D9A91]/70">Try:</span>
+          {PRESET_DUMPS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setDraft(preset.text)}
+              className="min-h-[32px] text-[#F4F2EC]/80 underline-offset-4 transition-colors hover:text-[#F26430] hover:underline whitespace-nowrap"
+            >
+              {preset.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setDraft('')}
+            className="min-h-[32px] text-[#9D9A91] underline-offset-4 transition-colors hover:text-[#F4F2EC] hover:underline whitespace-nowrap"
+          >
+            Clear
+          </button>
+        </div>
+
+        {/* Subtle footer strip */}
+        <footer className="mt-8 flex flex-col items-center justify-between gap-3 border-t border-[var(--hairline)] pt-4 text-center sm:flex-row sm:text-left">
+          <button
+            type="button"
+            onClick={onToggleLocalOnly}
+            aria-pressed={localOnly}
+            className={`inline-flex min-h-[36px] items-center gap-2 rounded-[8px] border px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              localOnly
+                ? 'border-[#5EA88A]/45 bg-[#5EA88A]/12 text-[#5EA88A]'
+                : 'border-[var(--hairline)] text-[#9D9A91] hover:border-[var(--hairline-strong)] hover:text-[#F4F2EC]'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Local-Only {localOnly ? 'on' : 'off'}
+          </button>
+
+          <p className="max-w-[420px] text-[12px] leading-relaxed text-[#9D9A91]/85">
+            Free demo AI may process pasted text or Smart AI audio — avoid private details. Live dictation stays in your browser.
+          </p>
+        </footer>
       </div>
     </div>
   );

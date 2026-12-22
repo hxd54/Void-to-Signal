@@ -39,11 +39,65 @@ export interface WorkspaceState {
   updatedAt: number;
 }
 
-const CACHE_KEY = 'void-signal:cache:v1';
-const WORKSPACE_KEY = 'void-signal:workspace:v1';
-const MAPS_SHELF_KEY = 'void-signal:maps:v1';
-const MAX_CACHE_ENTRIES = 15;
-const MAX_SAVED_MAPS = 15;
+export const CACHE_KEY = 'void-signal:cache:v1';
+export const WORKSPACE_KEY = 'void-signal:workspace:v1';
+export const MAPS_SHELF_KEY = 'void-signal:maps:v1';
+export const MAX_CACHE_ENTRIES = 15;
+export const MAX_SAVED_MAPS = 15;
+
+export const STORAGE_QUOTA_WARNING =
+  'Browser storage is full — download a Backup (.json) from Saved Maps to keep your maps safe.';
+
+type QuotaListener = (message: string) => void;
+const quotaListeners = new Set<QuotaListener>();
+let lastQuotaWarnAt = 0;
+
+export function subscribeStorageQuotaWarning(listener: QuotaListener): () => void {
+  quotaListeners.add(listener);
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+export function notifyQuotaWarning(): void {
+  const now = Date.now();
+  if (now - lastQuotaWarnAt < 4000) return;
+  lastQuotaWarnAt = now;
+  for (const listener of quotaListeners) {
+    try {
+      listener(STORAGE_QUOTA_WARNING);
+    } catch {
+      // Ignore listener errors.
+    }
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
+export function safeSetStorageItem(
+  key: string,
+  value: string
+): { ok: true } | { ok: false; quotaExceeded: boolean } {
+  try {
+    localStorage.setItem(key, value);
+    return { ok: true };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    if (quotaExceeded) {
+      notifyQuotaWarning();
+    }
+    return { ok: false, quotaExceeded };
+  }
+}
 
 export const PRESET_DUMPS: Array<{ id: string; label: string; text: string }> = [
   {
@@ -166,29 +220,21 @@ export function getCachedEntry(hash: string): CachedGraphEntry | null {
 }
 
 export function saveCachedEntry(entry: CachedGraphEntry): void {
-  try {
-    const existing = loadCacheMap().filter((item) => item.hash !== entry.hash);
-    const next = [entry, ...existing].slice(0, MAX_CACHE_ENTRIES);
-    localStorage.setItem(CACHE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota failures gracefully.
-  }
+  const existing = loadCacheMap().filter((item) => item.hash !== entry.hash);
+  const next = [entry, ...existing].slice(0, MAX_CACHE_ENTRIES);
+  safeSetStorageItem(CACHE_KEY, JSON.stringify(next));
 }
 
 export function updateCachedCompletedActions(hash: string, completedActionIds: string[]): void {
-  try {
-    const entries = loadCacheMap();
-    let changed = false;
-    const next = entries.map((entry) => {
-      if (entry.hash !== hash) return entry;
-      changed = true;
-      return { ...entry, completedActionIds };
-    });
-    if (changed) {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(next));
-    }
-  } catch {
-    // Ignore storage quota failures gracefully.
+  const entries = loadCacheMap();
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (entry.hash !== hash) return entry;
+    changed = true;
+    return { ...entry, completedActionIds };
+  });
+  if (changed) {
+    safeSetStorageItem(CACHE_KEY, JSON.stringify(next));
   }
 }
 
@@ -216,11 +262,7 @@ function writeSavedMaps(maps: SavedMapRecord[]): SavedMapRecord[] {
   const trimmed = [...maps]
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_SAVED_MAPS);
-  try {
-    localStorage.setItem(MAPS_SHELF_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors gracefully.
-  }
+  safeSetStorageItem(MAPS_SHELF_KEY, JSON.stringify(trimmed));
   return trimmed;
 }
 
@@ -275,10 +317,7 @@ export function loadWorkspace(): WorkspaceState | null {
   }
 }
 
-export function saveWorkspace(state: WorkspaceState): void {
-  try {
-    localStorage.setItem(WORKSPACE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota failures gracefully.
-  }
+export function saveWorkspace(state: WorkspaceState): boolean {
+  const result = safeSetStorageItem(WORKSPACE_KEY, JSON.stringify(state));
+  return result.ok;
 }

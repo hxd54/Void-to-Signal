@@ -4,12 +4,12 @@ export const SIGNAL_KINDS = ['action', 'routine', 'idea', 'question', 'blocker',
 export type SignalKind = (typeof SIGNAL_KINDS)[number];
 
 export const KIND_COLOR_MAP: Record<SignalKind, string> = {
-  action: '#ECEAE2',
-  routine: '#D4CFC0',
-  question: '#B8B4A9',
-  idea: '#CFCBC1',
-  blocker: '#FF4F17',
-  signal: '#8E8B82',
+  action: '#5EA88A',
+  routine: '#7C9CBF',
+  question: '#A792B8',
+  idea: '#D9A45B',
+  blocker: '#D96B6B',
+  signal: '#9D9A91',
 };
 
 export const KIND_CODE_MAP: Record<SignalKind, string> = {
@@ -18,16 +18,16 @@ export const KIND_CODE_MAP: Record<SignalKind, string> = {
   question: 'QST',
   idea: 'IDEA',
   blocker: 'BLK',
-  signal: 'SIG',
+  signal: 'NOTE',
 };
 
 export const KIND_GLYPH_MAP: Record<SignalKind, string> = {
-  action: '■',
+  action: '✓',
   routine: '↻',
-  question: '△',
-  idea: '◇',
+  question: '?',
+  idea: '✦',
   blocker: '!',
-  signal: '—',
+  signal: '·',
 };
 
 export const KIND_LABEL_MAP: Record<SignalKind, string> = {
@@ -36,7 +36,7 @@ export const KIND_LABEL_MAP: Record<SignalKind, string> = {
   question: 'Question',
   idea: 'Idea',
   blocker: 'Blocker',
-  signal: 'Signal',
+  signal: 'Note',
 };
 
 export const RELATION_PRESETS = [
@@ -278,14 +278,14 @@ export function isRoutineDueToday(routine: RoutineConfig | undefined, now = new 
 }
 
 export function formatRoutineSchedule(routine: RoutineConfig | undefined): string {
-  if (!routine) return 'DAILY · ANYTIME';
-  const win = routine.timeWindow.toUpperCase();
-  let freq = 'DAILY';
+  if (!routine) return 'Daily · Anytime';
+  const win = routine.timeWindow.charAt(0).toUpperCase() + routine.timeWindow.slice(1);
+  let freq = 'Daily';
   if (routine.cadence === 'weekdays') {
-    freq = 'WEEKDAYS';
+    freq = 'Weekdays';
   } else if (routine.cadence === 'weekly') {
     const days = routine.days && routine.days.length > 0 ? routine.days : [1];
-    freq = `WEEKLY (${days.map((d) => WEEKDAY_SHORT[d]).join('/')})`;
+    freq = `Weekly (${days.map((d) => WEEKDAY_SHORT[d]).join('/')})`;
   } else if (routine.cadence === 'custom') {
     const days = routine.days && routine.days.length > 0 ? routine.days : [1, 2, 3, 4, 5];
     freq = days.map((d) => WEEKDAY_SHORT[d].slice(0, 2)).join('/');

@@ -1,6 +1,5 @@
 import {
-  KIND_CODE_MAP,
-  KIND_GLYPH_MAP,
+  KIND_COLOR_MAP,
   KIND_LABEL_MAP,
   WEEKDAY_ICS,
   formatRoutineSchedule,
@@ -55,7 +54,7 @@ export function buildMarkdownOutline(
       const prefix =
         node.isAction || isRoutine ? (done ? '- [x] ' : '- [ ] ') : '- ';
       const prioTag = `[P${node.priority}] `;
-      const kindTag = isRoutine ? '[RTN] ' : '';
+      const kindTag = isRoutine ? '(Routine) ' : '';
       const effortSuffix = node.effort ? ` (${node.effort})` : '';
       const cadenceSuffix = isRoutine && node.routine ? ` — *${formatRoutineSchedule(node.routine)}*` : '';
       const detailSuffix =
@@ -369,8 +368,19 @@ export async function exportConstellationPng(
 
   ctx.scale(scale, scale);
 
-  // Matte warm charcoal drafting table base
-  ctx.fillStyle = '#121210';
+  const drawRoundRect = (rx: number, ry: number, rw: number, rh: number, radius: number) => {
+    const r = Math.min(radius, rw / 2, rh / 2);
+    ctx.beginPath();
+    ctx.moveTo(rx + r, ry);
+    ctx.arcTo(rx + rw, ry, rx + rw, ry + rh, r);
+    ctx.arcTo(rx + rw, ry + rh, rx, ry + rh, r);
+    ctx.arcTo(rx, ry + rh, rx, ry, r);
+    ctx.arcTo(rx, ry, rx + rw, ry, r);
+    ctx.closePath();
+  };
+
+  // Matte warm graphite background
+  ctx.fillStyle = '#141413';
   ctx.fillRect(0, 0, width, height);
 
   const glow = ctx.createRadialGradient(
@@ -381,55 +391,19 @@ export async function exportConstellationPng(
     height * 0.48,
     Math.max(width, height) * 0.65
   );
-  glow.addColorStop(0, 'rgba(255, 244, 214, 0.045)');
-  glow.addColorStop(1, 'rgba(9, 9, 8, 0.25)');
+  glow.addColorStop(0, 'rgba(255, 246, 224, 0.05)');
+  glow.addColorStop(1, 'rgba(11, 11, 10, 0.3)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
 
-  // Swiss hairline drafting grid
-  ctx.strokeStyle = 'rgba(236, 234, 226, 0.035)';
-  ctx.lineWidth = 1;
-  for (let gx = 24; gx < width; gx += 48) {
-    ctx.beginPath();
-    ctx.moveTo(gx + 0.5, 24);
-    ctx.lineTo(gx + 0.5, height - 24);
-    ctx.stroke();
-  }
-  for (let gy = 24; gy < height; gy += 48) {
-    ctx.beginPath();
-    ctx.moveTo(24, gy + 0.5);
-    ctx.lineTo(width - 24, gy + 0.5);
-    ctx.stroke();
-  }
-
-  // Outer 1px inset frame & `+` crop marks
-  const inset = 22;
-  ctx.strokeStyle = 'rgba(236, 234, 226, 0.16)';
-  ctx.strokeRect(inset + 0.5, inset + 0.5, width - inset * 2 - 1, height - inset * 2 - 1);
-
-  const drawCrop = (cx: number, cy: number) => {
-    ctx.strokeStyle = 'rgba(236, 234, 226, 0.42)';
-    ctx.beginPath();
-    ctx.moveTo(cx - 5, cy + 0.5);
-    ctx.lineTo(cx + 6, cy + 0.5);
-    ctx.moveTo(cx + 0.5, cy - 5);
-    ctx.lineTo(cx + 0.5, cy + 6);
-    ctx.stroke();
-  };
-  drawCrop(inset, inset);
-  drawCrop(width - inset, inset);
-  drawCrop(inset, height - inset);
-  drawCrop(width - inset, height - inset);
-
-  // Deterministic film grain speckles
-  ctx.fillStyle = 'rgba(236, 234, 226, 0.025)';
-  let seed = 42019;
-  for (let i = 0; i < 6500; i++) {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    const nx = (seed & 0xffff) / 0xffff;
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    const ny = (seed & 0xffff) / 0xffff;
-    ctx.fillRect(nx * width, ny * height, 1, 1);
+  // Quiet warm dot pattern
+  ctx.fillStyle = 'rgba(244, 242, 236, 0.055)';
+  for (let gx = 32; gx < width; gx += 32) {
+    for (let gy = 32; gy < height; gy += 32) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   const offsetX = width / 2 - (minX + maxX) / 2;
@@ -441,7 +415,7 @@ export async function exportConstellationPng(
     coordById.set(node.id, { x: pt.x + offsetX, y: pt.y + offsetY });
   });
 
-  // Hairline leader curves with relation labels
+  // Gentle curved connection lines with readable labels
   for (const edge of graph.edges) {
     const a = coordById.get(edge.from);
     const b = coordById.get(edge.to);
@@ -456,27 +430,27 @@ export async function exportConstellationPng(
     const cpx = mx - dy * 0.13;
     const cpy = my + dx * 0.13;
 
-    ctx.strokeStyle = isBlocker ? 'rgba(255, 79, 23, 0.72)' : 'rgba(236, 234, 226, 0.28)';
-    ctx.lineWidth = isBlocker ? 1.2 : 0.9;
+    ctx.strokeStyle = isBlocker ? 'rgba(217, 107, 107, 0.6)' : 'rgba(244, 242, 236, 0.18)';
+    ctx.lineWidth = isBlocker ? 1.4 : 1.1;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
     ctx.stroke();
 
-    // Relation micro-tag at quadratic midpoint (t=0.5)
     const tx = 0.25 * a.x + 0.5 * cpx + 0.25 * b.x;
     const ty = 0.25 * a.y + 0.5 * cpy + 0.25 * b.y;
-    const relLabel = edge.relation.toUpperCase();
-    ctx.font = '400 8.5px "IBM Plex Mono", monospace';
+    const relLabel = edge.relation;
+    ctx.font = '500 9.5px "Hanken Grotesk", system-ui, sans-serif';
     const tw = ctx.measureText(relLabel).width;
-    ctx.fillStyle = '#121210';
-    ctx.fillRect(tx - tw / 2 - 4, ty - 7, tw + 8, 13);
-    ctx.fillStyle = isBlocker ? '#FF4F17' : 'rgba(236, 234, 226, 0.58)';
+    ctx.fillStyle = '#141413';
+    drawRoundRect(tx - tw / 2 - 6, ty - 9, tw + 12, 18, 6);
+    ctx.fill();
+    ctx.fillStyle = isBlocker ? '#D96B6B' : 'rgba(157, 154, 145, 0.85)';
     ctx.textBaseline = 'middle';
-    ctx.fillText(relLabel, tx - tw / 2, ty);
+    ctx.fillText(relLabel, tx - tw / 2, ty + 0.5);
   }
 
-  // Editorial italic Instrument Serif cluster headers
+  // Clean Hanken Grotesk cluster headings with semantic colored dots
   for (const cluster of graph.clusters) {
     const members = graph.nodes
       .filter((n) => n.clusterId === cluster.id)
@@ -486,28 +460,33 @@ export async function exportConstellationPng(
     const leftX = Math.min(...members.map((p) => p.x - CARD_W / 2));
     const rightX = Math.max(...members.map((p) => p.x + CARD_W / 2));
     const topY = Math.min(...members.map((p) => p.y - CARD_H / 2)) - 14;
-    const isBlocker = cluster.kind === 'blocker';
+    const dotColor = KIND_COLOR_MAP[cluster.kind];
 
-    ctx.strokeStyle = isBlocker ? 'rgba(255, 79, 23, 0.55)' : 'rgba(236, 234, 226, 0.26)';
+    ctx.strokeStyle = 'rgba(244, 242, 236, 0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(leftX, topY);
     ctx.lineTo(rightX, topY);
     ctx.stroke();
 
-    ctx.textBaseline = 'bottom';
-    ctx.font = 'italic 26px "Instrument Serif", Georgia, serif';
-    ctx.fillStyle = isBlocker ? '#FF4F17' : '#ECEAE2';
-    ctx.fillText(cluster.label, leftX, topY - 6);
+    ctx.fillStyle = dotColor;
+    ctx.beginPath();
+    ctx.arc(leftX + 5, topY - 15, 4, 0, Math.PI * 2);
+    ctx.fill();
 
-    const countLabel = `(${String(members.length).padStart(2, '0')})`;
-    ctx.font = '400 10px "IBM Plex Mono", monospace';
-    ctx.fillStyle = '#8E8B82';
-    ctx.fillText(countLabel, rightX - ctx.measureText(countLabel).width, topY - 8);
+    ctx.textBaseline = 'bottom';
+    ctx.font = '600 16px "Hanken Grotesk", system-ui, sans-serif';
+    ctx.fillStyle = '#F4F2EC';
+    ctx.fillText(cluster.label, leftX + 16, topY - 7);
+
+    const countLabel = `${members.length}`;
+    ctx.font = '500 11px "IBM Plex Mono", monospace';
+    ctx.fillStyle = '#9D9A91';
+    ctx.fillText(countLabel, rightX - ctx.measureText(countLabel).width, topY - 9);
   }
 
-  // Sharp matte physical index slips
-  graph.nodes.forEach((node, idx) => {
+  // Elevated soft rounded cards
+  graph.nodes.forEach((node) => {
     const pt = coordById.get(node.id);
     if (!pt) return;
     const cluster = clusterById.get(node.clusterId);
@@ -520,151 +499,136 @@ export async function exportConstellationPng(
       : node.isAction && completedActionIds.has(node.id);
     const x = pt.x - CARD_W / 2;
     const y = pt.y - CARD_H / 2;
+    const semanticColor = KIND_COLOR_MAP[kind];
 
-    ctx.fillStyle = isDone ? '#141512' : '#171714';
-    ctx.fillRect(x, y, CARD_W, CARD_H);
+    drawRoundRect(x, y, CARD_W, CARD_H, 12);
+    ctx.fillStyle = isDone ? '#181916' : '#1C1C1A';
+    ctx.fill();
 
     ctx.lineWidth = 1;
     ctx.strokeStyle = isDone
-      ? 'rgba(163, 177, 138, 0.55)'
-      : isBlocker || isP1
-        ? 'rgba(255, 79, 23, 0.55)'
-        : 'rgba(236, 234, 226, 0.18)';
-    ctx.strokeRect(x + 0.5, y + 0.5, CARD_W - 1, CARD_H - 1);
+      ? 'rgba(94, 168, 138, 0.38)'
+      : isBlocker
+        ? 'rgba(217, 107, 107, 0.42)'
+        : isP1
+          ? 'rgba(242, 100, 48, 0.38)'
+          : 'rgba(244, 242, 236, 0.09)';
+    ctx.stroke();
 
-    if (isBlocker || isP1) {
-      ctx.fillStyle = '#FF4F17';
-      ctx.fillRect(x, y, 2, CARD_H);
-    }
+    // Header row: semantic dot + plain label + optional right badge
+    ctx.fillStyle = isDone ? '#5EA88A' : semanticColor;
+    ctx.beginPath();
+    ctx.arc(x + 17, y + 19, 3.2, 0, Math.PI * 2);
+    ctx.fill();
 
-    // Stamped header row
-    ctx.textBaseline = 'top';
-    ctx.font = '400 9.5px "IBM Plex Mono", monospace';
-    ctx.fillStyle = '#8E8B82';
-    ctx.fillText(String(idx + 1).padStart(2, '0'), x + 12, y + 10);
+    ctx.textBaseline = 'middle';
+    ctx.font = '500 10.5px "Hanken Grotesk", system-ui, sans-serif';
+    ctx.fillStyle = '#9D9A91';
+    ctx.fillText(KIND_LABEL_MAP[kind], x + 26, y + 19);
 
-    ctx.fillStyle = isDone ? '#A3B18A' : isBlocker ? '#FF4F17' : 'rgba(236, 234, 226, 0.78)';
-    ctx.fillText(`[${KIND_CODE_MAP[kind]}] ${KIND_GLYPH_MAP[kind]}`, x + 32, y + 10);
-
-    let rightCursor = x + CARD_W - 12;
+    ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+    let rightCursor = x + CARD_W - 14;
     if (isDone) {
-      const ok = 'OK';
-      ctx.fillStyle = '#A3B18A';
+      const ok = 'Done';
+      ctx.fillStyle = '#5EA88A';
       rightCursor -= ctx.measureText(ok).width;
-      ctx.fillText(ok, rightCursor, y + 10);
+      ctx.fillText(ok, rightCursor, y + 19);
     } else if (node.effort) {
-      const eff = node.effort.toUpperCase();
-      ctx.fillStyle = '#8E8B82';
-      rightCursor -= ctx.measureText(eff).width;
-      ctx.fillText(eff, rightCursor, y + 10);
+      ctx.fillStyle = '#9D9A91';
+      rightCursor -= ctx.measureText(node.effort).width;
+      ctx.fillText(node.effort, rightCursor, y + 19);
     }
     if (isP1 && !isDone) {
       const pTag = 'P1';
-      ctx.fillStyle = '#FF4F17';
+      ctx.fillStyle = '#F26430';
       const w = ctx.measureText(pTag).width;
-      ctx.fillText(pTag, rightCursor - w - (node.effort ? 8 : 0), y + 10);
+      ctx.fillText(pTag, rightCursor - w - (node.effort ? 8 : 0), y + 19);
     }
 
-    ctx.strokeStyle = 'rgba(236, 234, 226, 0.12)';
-    ctx.beginPath();
-    ctx.moveTo(x + 12, y + 26.5);
-    ctx.lineTo(x + CARD_W - 12, y + 26.5);
-    ctx.stroke();
-
-    // Reading copy
+    // Main text
+    ctx.textBaseline = 'top';
     ctx.font = '500 13px "Hanken Grotesk", system-ui, sans-serif';
-    ctx.fillStyle = isDone ? '#8E8B82' : '#ECEAE2';
-    const labelText = node.isAction || isRoutine ? `${isDone ? '☑' : '☐'} ${node.label}` : node.label;
-    const lines = wrapTextLines(ctx, labelText, CARD_W - 24, 3);
+    ctx.fillStyle = isDone ? '#9D9A91' : '#F4F2EC';
+    const labelText = node.isAction || isRoutine ? `${isDone ? '●' : '○'} ${node.label}` : node.label;
+    const lines = wrapTextLines(ctx, labelText, CARD_W - 28, 3);
     lines.forEach((line, lIdx) => {
-      const ly = y + 34 + lIdx * 17;
-      ctx.fillText(line, x + 12, ly);
+      const ly = y + 36 + lIdx * 17;
+      ctx.fillText(line, x + 14, ly);
       if (isDone) {
         const w = ctx.measureText(line).width;
-        ctx.strokeStyle = 'rgba(142, 139, 130, 0.65)';
+        ctx.strokeStyle = 'rgba(157, 154, 145, 0.55)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(x + 12, ly + 7);
-        ctx.lineTo(x + 12 + w, ly + 7);
+        ctx.moveTo(x + 14, ly + 7);
+        ctx.lineTo(x + 14 + w, ly + 7);
         ctx.stroke();
       }
     });
 
-    // Bottom stamp: checklist count or routine cadence + priority bars
-    ctx.font = '400 8.5px "IBM Plex Mono", monospace';
+    // Footer metadata only if present
+    ctx.font = '400 10px "IBM Plex Mono", monospace';
     ctx.textBaseline = 'bottom';
     if (node.checklist && node.checklist.length > 0) {
       const doneSub = node.checklist.filter((s) => s.done).length;
-      ctx.fillStyle = doneSub === node.checklist.length ? '#A3B18A' : '#8E8B82';
-      ctx.fillText(`${doneSub}/${node.checklist.length}`, x + 12, y + CARD_H - 9);
+      ctx.fillStyle = doneSub === node.checklist.length ? '#5EA88A' : '#9D9A91';
+      ctx.fillText(`${doneSub}/${node.checklist.length}`, x + 14, y + CARD_H - 10);
     } else if (isRoutine && node.routine) {
-      ctx.fillStyle = '#8E8B82';
-      ctx.fillText(formatRoutineSchedule(node.routine), x + 12, y + CARD_H - 9);
-    }
-
-    const filledBars = node.priority === 1 ? 3 : node.priority === 2 ? 2 : 1;
-    for (let p = 0; p < 3; p++) {
-      ctx.fillStyle =
-        p < filledBars
-          ? isDone
-            ? '#A3B18A'
-            : isBlocker || isP1
-              ? '#FF4F17'
-              : '#ECEAE2'
-          : 'rgba(236, 234, 226, 0.14)';
-      ctx.fillRect(x + CARD_W - 12 - (3 - p) * 14, y + CARD_H - 12, 11, 2);
+      ctx.font = '400 10.5px "Hanken Grotesk", system-ui, sans-serif';
+      ctx.fillStyle = '#9D9A91';
+      ctx.fillText(formatRoutineSchedule(node.routine), x + 14, y + CARD_H - 10);
     }
   });
 
-  // Masthead
+  // Clean header
   ctx.textBaseline = 'top';
-  ctx.font = '400 10px "IBM Plex Mono", monospace';
-  ctx.fillStyle = '#8E8B82';
-  ctx.fillText('HXD / FIELD INSTRUMENT 01', 50, 38);
+  ctx.font = '400 30px "Instrument Serif", Georgia, serif';
+  ctx.fillStyle = '#F4F2EC';
+  const brand = 'Void → Signal';
+  ctx.fillText(brand, width - 52 - ctx.measureText(brand).width, 40);
 
-  ctx.font = '400 34px "Instrument Serif", Georgia, serif';
-  ctx.fillStyle = '#ECEAE2';
-  ctx.fillText(graph.title, 50, 56);
+  ctx.font = '500 10.5px "IBM Plex Mono", monospace';
+  ctx.fillStyle = '#9D9A91';
+  const edition = `${engine}`;
+  ctx.fillText(edition, width - 52 - ctx.measureText(edition).width, 76);
 
-  ctx.font = '400 13px "Hanken Grotesk", system-ui, sans-serif';
-  ctx.fillStyle = '#8E8B82';
-  ctx.fillText(graph.summary, 50, 96);
+  ctx.font = '600 28px "Hanken Grotesk", system-ui, sans-serif';
+  ctx.fillStyle = '#F4F2EC';
+  ctx.fillText(graph.title, 52, 42);
 
-  ctx.font = '400 10.5px "IBM Plex Mono", monospace';
-  ctx.fillStyle = '#ECEAE2';
-  const brand = 'VOID → SIGNAL';
-  ctx.fillText(brand, width - 50 - ctx.measureText(brand).width, 40);
-  ctx.fillStyle = '#FF4F17';
-  const edition = `ENGINE: ${engine.toUpperCase()}`;
-  ctx.fillText(edition, width - 50 - ctx.measureText(edition).width, 58);
+  ctx.font = '400 14px "Hanken Grotesk", system-ui, sans-serif';
+  ctx.fillStyle = '#9D9A91';
+  ctx.fillText(graph.summary, 52, 80);
 
-  // Bottom legend
-  ctx.strokeStyle = 'rgba(236, 234, 226, 0.16)';
+  // Bottom legend with semantic dots
+  ctx.strokeStyle = 'rgba(244, 242, 236, 0.09)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(50, height - FOOTER_H + 0.5);
-  ctx.lineTo(width - 50, height - FOOTER_H + 0.5);
+  ctx.moveTo(52, height - FOOTER_H + 0.5);
+  ctx.lineTo(width - 52, height - FOOTER_H + 0.5);
   ctx.stroke();
 
-  let lx = 50;
-  ctx.font = '400 10px "IBM Plex Mono", monospace';
+  let lx = 52;
+  ctx.font = '500 12px "Hanken Grotesk", system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   for (const cluster of graph.clusters) {
-    const isBlk = cluster.kind === 'blocker';
-    ctx.fillStyle = isBlk ? '#FF4F17' : '#8E8B82';
-    const text = `[${KIND_CODE_MAP[cluster.kind]}] ${cluster.label.toUpperCase()}`;
-    ctx.fillText(text, lx, height - FOOTER_H + 26);
-    lx += ctx.measureText(text).width + 28;
+    ctx.fillStyle = KIND_COLOR_MAP[cluster.kind];
+    ctx.beginPath();
+    ctx.arc(lx + 4, height - FOOTER_H + 34, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#9D9A91';
+    ctx.fillText(cluster.label, lx + 14, height - FOOTER_H + 34);
+    lx += ctx.measureText(cluster.label).width + 36;
   }
 
   const stamp = new Date().toISOString().slice(0, 10);
-  ctx.fillStyle = '#8E8B82';
-  ctx.fillText(stamp, width - 50 - ctx.measureText(stamp).width, height - FOOTER_H + 26);
+  ctx.font = '400 11px "IBM Plex Mono", monospace';
+  ctx.fillStyle = '#9D9A91';
+  ctx.fillText(stamp, width - 52 - ctx.measureText(stamp).width, height - FOOTER_H + 34);
 
   await new Promise<void>((resolve) => {
     canvas.toBlob((blob) => {
       if (blob) {
-        triggerDownload(blob, `${slugifyTitle(graph.title)}-print.png`);
+        triggerDownload(blob, `${slugifyTitle(graph.title)}-map.png`);
       }
       resolve();
     }, 'image/png');

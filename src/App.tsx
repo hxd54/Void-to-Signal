@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  KIND_CODE_MAP,
   KIND_COLOR_MAP,
   KIND_LABEL_MAP,
   MAX_NODES,
@@ -41,6 +40,7 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { LedgerView } from './components/LedgerView';
 import { ExportDrawer } from './components/ExportDrawer';
 import { MapsDrawer } from './components/MapsDrawer';
+import { MobileBottomNav, MoreOptionsSheet } from './components/MobileBottomNav';
 import { ShortcutsOverlay } from './components/ShortcutsOverlay';
 import { VoiceInputButton } from './components/VoiceInputButton';
 import {
@@ -60,19 +60,21 @@ import {
 } from './utils/localClusterer';
 import {
   DEFAULT_BRAIN_DUMP,
-  deleteSavedMap,
   getCachedEntry,
-  loadSavedMaps,
   loadWorkspace,
-  renameSavedMap,
   saveCachedEntry,
   saveWorkspace,
   sha256Hex,
+  subscribeStorageQuotaWarning,
   updateCachedCompletedActions,
-  upsertSavedMap,
   type NodePosition,
   type SavedMapRecord,
 } from './utils/storage';
+import {
+  downloadBackupBundle,
+  localStorageAdapter,
+  readBackupFileSafely,
+} from './utils/storageAdapter';
 import { decodeShareLinkFromHash } from './utils/shareLink';
 import { playIgnitionChime, playSoftPulse } from './utils/audio';
 
@@ -119,7 +121,7 @@ export default function App() {
     const shared =
       typeof window !== 'undefined' ? decodeShareLinkFromHash(window.location.hash) : null;
     const workspace = loadWorkspace();
-    const savedMaps = loadSavedMaps();
+    const savedMaps = localStorageAdapter.listMaps();
     if (shared) {
       return {
         initialPhase: 'SIGNAL' as AppPhase,
@@ -187,6 +189,7 @@ export default function App() {
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>('FIELD');
   const [exportOpen, setExportOpen] = useState(false);
   const [mapsOpen, setMapsOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -263,7 +266,7 @@ export default function App() {
       nextPositions: Record<string, NodePosition>,
       nextCompleted: string[]
     ) => {
-      const existing = loadSavedMaps().find((item) => item.id === nextId);
+      const existing = localStorageAdapter.getMap(nextId);
       const record: SavedMapRecord = {
         id: nextId,
         title: existing?.title ?? nextGraph.title,
@@ -276,7 +279,7 @@ export default function App() {
         createdAt: existing?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
       };
-      setSavedMaps(upsertSavedMap(record));
+      setSavedMaps(localStorageAdapter.saveMap(record).maps);
     },
     []
   );
@@ -317,6 +320,12 @@ export default function App() {
       showToast('Opened shared constellation link.');
     }
   }, [bootState.shared, showToast]);
+
+  useEffect(() => {
+    return subscribeStorageQuotaWarning((message) => {
+      showToast(message);
+    });
+  }, [showToast]);
 
   useEffect(() => {
     return () => {
@@ -539,7 +548,7 @@ export default function App() {
         setLinkMode((prev) => {
           const next = !prev;
           setLinkSourceId(null);
-          if (next) showToast('Link mode ON — click source then target (Shift = multi)');
+          if (next) showToast('Connect mode on — tap source then target');
           return next;
         });
       } else if (key === 'l' && (phase === 'SWEEP' || (phase === 'SIGNAL' && chaosView))) {
@@ -1069,7 +1078,7 @@ export default function App() {
       setPositions(nextPositions);
       setCompletedActionIds(nextCompleted);
       persistGraphEdits(wired, nextPositions, Array.from(nextCompleted));
-      showToast('Promoted sub-task to [ACT] slip');
+      showToast('Promoted sub-task to Action');
     },
     [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
   );
@@ -1105,7 +1114,7 @@ export default function App() {
       setPositions(nextPositions);
       setSelectedNodeId(newNodeId);
       persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
-      showToast('Duplicated slip');
+      showToast('Duplicated card');
     },
     [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
   );
@@ -1150,7 +1159,7 @@ export default function App() {
       setGraph(nextGraph);
       setPositions(nextPositions);
       persistGraphEdits(nextGraph, nextPositions, Array.from(completedActionIds));
-      showToast(`Split into ${created.length} linked slips`);
+      showToast(`Split into ${created.length} linked cards`);
     },
     [graph, positions, completedActionIds, pushUndoSnapshot, persistGraphEdits, showToast]
   );
@@ -1159,7 +1168,7 @@ export default function App() {
     (nodeId: string, shiftKey: boolean) => {
       if (!linkSourceId) {
         setLinkSourceId(nodeId);
-        showToast('Source locked — click target slip');
+        showToast('Source picked — now tap target card');
         return;
       }
       if (linkSourceId === nodeId) {
@@ -1233,7 +1242,7 @@ export default function App() {
         setFilter('all');
       }
       persistGraphEdits(nextGraph, nextPositions, Array.from(nextCompleted));
-      showToast('Removed slip (Ctrl+Z to undo)');
+      showToast('Removed card (Ctrl+Z to undo)');
     },
     [
       graph,
@@ -1666,7 +1675,7 @@ export default function App() {
 
   const handleRenameSavedMap = useCallback(
     (id: string, nextTitle: string) => {
-      const updated = renameSavedMap(id, nextTitle);
+      const { maps: updated } = localStorageAdapter.renameMap(id, nextTitle);
       setSavedMaps(updated);
       if (id === activeMapId && graph) {
         setGraph({ ...graph, title: nextTitle.trim().slice(0, 60) });
@@ -1677,13 +1686,59 @@ export default function App() {
 
   const handleDeleteSavedMap = useCallback(
     (id: string) => {
-      const updated = deleteSavedMap(id);
+      const { maps: updated } = localStorageAdapter.deleteMap(id);
       setSavedMaps(updated);
       if (id === activeMapId) {
         setActiveMapId(null);
       }
     },
     [activeMapId]
+  );
+
+  const handleBackupAllMaps = useCallback(() => {
+    const bundle = localStorageAdapter.exportAll();
+    if (bundle.maps.length === 0) {
+      showToast('No saved maps to back up yet.');
+      return;
+    }
+    downloadBackupBundle(bundle);
+    showToast(
+      `Downloaded backup (${bundle.maps.length} ${bundle.maps.length === 1 ? 'map' : 'maps'})`
+    );
+  }, [showToast]);
+
+  const handleImportBackupFile = useCallback(
+    async (file: File): Promise<{ ok: true; message: string } | { ok: false; error: string }> => {
+      const parsed = await readBackupFileSafely(file);
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error };
+      }
+
+      const result = localStorageAdapter.importBundle(parsed.data, savedMaps);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      setSavedMaps(result.maps);
+      const target = result.importedRecords[0];
+      if (target) {
+        handleSelectSavedMap(target);
+        setViewMode('FIELD');
+      }
+      setMapsOpen(false);
+      setExportOpen(false);
+
+      const count = result.importedRecords.length;
+      const baseMsg = `Restored ${count} ${count === 1 ? 'map' : 'maps'}`;
+      const message = result.quotaExceeded
+        ? `${baseMsg} (browser storage full — delete older maps or keep your backup file)`
+        : result.skippedCount > 0
+          ? `${baseMsg} (${result.skippedCount} skipped)`
+          : baseMsg;
+      showToast(message);
+      return { ok: true, message };
+    },
+    [savedMaps, handleSelectSavedMap, showToast]
   );
 
   const handleResumeLastMap = useCallback(() => {
@@ -1754,8 +1809,14 @@ export default function App() {
   const stagePhase: 'SWEEP' | 'ORGANIZING' | 'SIGNAL' =
     phase === 'IGNITION' ? 'ORGANIZING' : phase === 'SIGNAL' ? 'SIGNAL' : 'SWEEP';
 
+  const openQuickAdd = useCallback(() => {
+    setQuickAddOpen(true);
+    setQuickVoiceHint(null);
+    requestAnimationFrame(() => quickAddInputRef.current?.focus());
+  }, []);
+
   return (
-    <main className="relative h-[100dvh] w-full overflow-hidden bg-[#090908] text-[#ECEAE2]">
+    <main className="relative h-[100dvh] w-full overflow-hidden bg-[#0B0B0A] text-[#F4F2EC]">
       {/* Intro-first landing screen */}
       {phase === 'INTRO' && (
         <IntroScreen
@@ -1770,6 +1831,7 @@ export default function App() {
           onEnterVoid={handleEnterVoid}
           onOrganizeNow={(text) => void handleIgnite(undefined, text)}
           onResumeLastMap={handleResumeLastMap}
+          onRestoreFile={handleImportBackupFile}
         />
       )}
 
@@ -1795,6 +1857,8 @@ export default function App() {
           onToggleAudio={() => setAudioEnabled((a) => !a)}
           onToggleFullscreen={() => void handleToggleFullscreen()}
           onOpenExport={() => setExportOpen(true)}
+          onOpenQuickAdd={openQuickAdd}
+          onOpenMoreSheet={() => setMoreSheetOpen(true)}
           onReturnToVoid={handleReturnToVoid}
         />
       )}
@@ -1835,9 +1899,15 @@ export default function App() {
             setLinkMode((prev) => {
               const next = !prev;
               setLinkSourceId(null);
-              if (next) showToast('Link mode ON — click source then target (Shift = multi)');
+              if (next) showToast('Connect mode on — tap source then target');
               return next;
             });
+          }}
+          onSwitchToList={() => {
+            setViewMode('LEDGER');
+            setSelectedEdgeId(null);
+            setLinkMode(false);
+            setLinkSourceId(null);
           }}
           onToggleAction={handleToggleAction}
           onToggleRoutineToday={handleToggleRoutineToday}
@@ -1897,65 +1967,67 @@ export default function App() {
 
       {/* SWEEP bottom actions */}
       {phase === 'SWEEP' && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex flex-col items-center gap-2.5 px-4">
-          <p className="text-center font-mono-signal text-[10px] uppercase tracking-[0.16em] text-[#8E8B82]">
-            Sweep to illuminate · Double-click or Ignite to align
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-3 px-4 pb-[max(24px,env(safe-area-inset-bottom))]">
+          <p className="text-center text-[13px] text-[#9D9A91]">
+            Sweep to illuminate · Tap Organize to arrange your thoughts
           </p>
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={() => void handleIgnite()}
-              className="instrument-primary-btn flex h-10 items-center gap-2 px-5 font-mono-signal text-[11px] font-medium uppercase tracking-[0.16em] whitespace-nowrap shrink-0"
+              className="warm-primary-btn flex min-h-[44px] sm:h-10 items-center gap-2 rounded-[10px] px-5 text-[14px] font-medium whitespace-nowrap shrink-0"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              Ignite &amp; Align
+              <Sparkles className="h-4 w-4" />
+              Organize Thoughts
             </button>
             <button
               type="button"
               onClick={() => setLocalOnly((prev) => !prev)}
               aria-pressed={localOnly}
-              className={`flex h-10 items-center gap-2 border px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.14em] transition-colors whitespace-nowrap shrink-0 ${
+              className={`flex min-h-[44px] sm:h-10 items-center gap-2 rounded-[10px] border px-4 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 localOnly
-                  ? 'border-[#A3B18A] bg-[#171714] text-[#A3B18A]'
-                  : 'border-[var(--hairline)] bg-[#090908] text-[#8E8B82] hover:border-[var(--hairline-strong)] hover:text-[#ECEAE2]'
+                  ? 'border-[#5EA88A]/50 bg-[#1C1C1A] text-[#5EA88A]'
+                  : 'border-[var(--hairline)] bg-[#141413]/95 text-[#9D9A91] hover:border-[var(--hairline-strong)] hover:text-[#F4F2EC]'
               }`}
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Local Only {localOnly ? '[ON]' : '[OFF]'}
+              <ShieldCheck className="h-4 w-4" />
+              {localOnly ? 'Local-Only: On' : 'Local-Only: Off'}
             </button>
           </div>
         </div>
       )}
 
-      {/* SIGNAL overlays (FIELD mode) */}
+      {/* SIGNAL overlays (Map mode) */}
       {phase === 'SIGNAL' && graph && viewMode === 'FIELD' && (
         <>
-          {/* Swiss hairline filter strip */}
+          {/* Soft rounded filter strip */}
           {!focus15NodeId && !chaosView && (
             <nav
-              aria-label="Constellation filters"
-              className="pointer-events-none fixed inset-x-0 top-[56px] z-20 flex items-center justify-center px-4 sm:px-6 sm:top-[60px]"
+              aria-label="Map filters"
+              className="pointer-events-none fixed inset-x-0 top-[56px] z-20 flex items-center justify-center px-3 sm:px-6 sm:top-[62px]"
             >
-              <div className="pointer-events-auto flex max-w-full items-center overflow-x-auto no-scrollbar border border-[var(--hairline)] bg-[#090908]">
+              <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-[12px] border border-[var(--hairline)] bg-[#1C1C1A]/95 p-1">
                 <button
                   type="button"
                   onClick={() => {
                     setFilter('all');
                     setFocusTop3(false);
                   }}
-                  className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex min-h-[34px] sm:min-h-[30px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     filter === 'all' && !focusTop3
-                      ? 'bg-[#ECEAE2] text-[#090908]'
-                      : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                      ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                      : 'text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]'
                   }`}
                 >
-                  All [{String(graph.nodes.length).padStart(2, '0')}]
+                  <span>All</span>
+                  <span className="font-mono-signal text-[11px] opacity-70">
+                    {graph.nodes.length}
+                  </span>
                 </button>
 
                 {graph.clusters.map((cluster) => {
                   const count = graph.nodes.filter((n) => n.clusterId === cluster.id).length;
                   const active = filter === cluster.id && !focusTop3;
-                  const isBlocker = cluster.kind === 'blocker';
                   return (
                     <button
                       key={cluster.id}
@@ -1964,17 +2036,19 @@ export default function App() {
                         setFilter(cluster.id);
                         setFocusTop3(false);
                       }}
-                      className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex min-h-[34px] sm:min-h-[30px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         active
-                          ? isBlocker
-                            ? 'bg-[#FF4F17] text-[#090908]'
-                            : 'bg-[#ECEAE2] text-[#090908]'
-                          : isBlocker
-                            ? 'text-[#FF4F17] hover:bg-[#171714]'
-                            : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                          ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                          : 'text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]'
                       }`}
                     >
-                      {cluster.label} [{String(count).padStart(2, '0')}]
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: KIND_COLOR_MAP[cluster.kind] }}
+                        aria-hidden="true"
+                      />
+                      <span>{cluster.label}</span>
+                      <span className="font-mono-signal text-[11px] opacity-65">{count}</span>
                     </button>
                   );
                 })}
@@ -1986,13 +2060,16 @@ export default function App() {
                       setFilter('routine_due');
                       setFocusTop3(false);
                     }}
-                    className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                    className={`flex min-h-[34px] sm:min-h-[30px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       filter === 'routine_due' && !focusTop3
-                        ? 'bg-[#ECEAE2] text-[#090908]'
-                        : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                        ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                        : 'text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]'
                     }`}
                   >
-                    Routine Due [{String(routinesDueCount).padStart(2, '0')}]
+                    <span>Due Today</span>
+                    <span className="font-mono-signal text-[11px] opacity-70">
+                      {routinesDueCount}
+                    </span>
                   </button>
                 )}
 
@@ -2004,30 +2081,30 @@ export default function App() {
                         setFilter('actions');
                         setFocusTop3(false);
                       }}
-                      className={`border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex min-h-[34px] sm:min-h-[30px] items-center rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         filter === 'actions' && !focusTop3
-                          ? 'bg-[#ECEAE2] text-[#090908]'
-                          : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                          ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                          : 'text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]'
                       }`}
                     >
-                      Actions Only
+                      Actions
                     </button>
 
-                    <span className="border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] text-[#A3B18A] whitespace-nowrap shrink-0">
-                      Cleared {completedActionsCount}/{actionNodesCount}
+                    <span className="px-2 font-mono-signal text-[11px] text-[#5EA88A] whitespace-nowrap shrink-0">
+                      {completedActionsCount}/{actionNodesCount} done
                     </span>
 
                     <button
                       type="button"
                       onClick={() => setFocusTop3((prev) => !prev)}
                       aria-pressed={focusTop3}
-                      className={`flex items-center gap-1.5 border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex min-h-[34px] sm:min-h-[30px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         focusTop3
-                          ? 'bg-[#FF4F17] text-[#090908]'
-                          : 'text-[#ECEAE2] hover:bg-[#171714]'
+                          ? 'bg-[#F26430] text-[#0B0B0A]'
+                          : 'text-[#F4F2EC] hover:bg-[#262622]'
                       }`}
                     >
-                      <Target className="h-3 w-3" />
+                      <Target className="h-3.5 w-3.5" />
                       Top 3
                     </button>
 
@@ -2035,10 +2112,10 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleStartFocus15()}
-                        className="flex items-center gap-1.5 border-r border-[var(--hairline)] px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] text-[#ECEAE2] transition-colors hover:bg-[#FF4F17] hover:text-[#090908] whitespace-nowrap shrink-0"
+                        className="flex min-h-[34px] sm:min-h-[30px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium text-[#F4F2EC] transition-colors hover:bg-[#F26430] hover:text-[#0B0B0A] whitespace-nowrap shrink-0"
                         title="Start 15-minute focus timer on your top action"
                       >
-                        <Timer className="h-3 w-3" />
+                        <Timer className="h-3.5 w-3.5" />
                         Focus 15m
                       </button>
                     )}
@@ -2049,19 +2126,19 @@ export default function App() {
                   type="button"
                   onClick={() => setShowEdgeLabels((prev) => !prev)}
                   aria-pressed={showEdgeLabels}
-                  className={`px-3 py-1.5 font-mono-signal text-[10px] uppercase tracking-[0.1em] transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex min-h-[34px] sm:min-h-[30px] items-center rounded-[8px] px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     showEdgeLabels
-                      ? 'bg-[#ECEAE2] text-[#090908]'
-                      : 'text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]'
+                      ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                      : 'text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]'
                   }`}
                 >
-                  Edge Labels
+                  Labels
                 </button>
               </div>
             </nav>
           )}
 
-          {/* Inspector Panel */}
+          {/* Inspector Panel (Desktop drawer / Mobile bottom sheet) */}
           {!focus15NodeId && !chaosView && (
             <InspectorPanel
               graph={graph}
@@ -2098,26 +2175,26 @@ export default function App() {
             />
           )}
 
-          {/* Focus 15m bottom floating hardware timer strip */}
+          {/* Focus 15m floating timer bar */}
           {focus15NodeId && !chaosView && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-8 z-30 flex justify-center px-4">
-              <div className="pointer-events-auto flex items-center border border-[var(--hairline-strong)] bg-[#090908]">
-                <span className="border-r border-[var(--hairline)] px-4 py-2 font-mono-signal text-[20px] font-medium tracking-[0.08em] text-[#ECEAE2] min-w-[88px] text-center">
+            <div className="pointer-events-none fixed inset-x-0 bottom-[max(24px,env(safe-area-inset-bottom))] z-30 flex justify-center px-4 md:bottom-8">
+              <div className="pointer-events-auto flex items-center gap-1 rounded-[14px] border border-[var(--hairline-strong)] bg-[#1C1C1A] p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
+                <span className="min-w-[82px] px-3 text-center font-mono-signal text-[19px] font-medium tracking-[0.04em] text-[#F4F2EC]">
                   {formatTimer(focus15RemainingSec)}
                 </span>
                 <button
                   type="button"
                   onClick={() => setFocus15Paused((p) => !p)}
-                  className="flex h-11 items-center gap-1.5 border-r border-[var(--hairline)] px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#ECEAE2] hover:bg-[#171714]"
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-[10px] px-3.5 text-[13px] font-medium text-[#F4F2EC] hover:bg-[#262622]"
                 >
                   {focus15Paused ? (
                     <>
-                      <Play className="h-3 w-3 text-[#A3B18A]" />
+                      <Play className="h-3.5 w-3.5 text-[#5EA88A]" />
                       Resume
                     </>
                   ) : (
                     <>
-                      <Pause className="h-3 w-3 text-[#FF4F17]" />
+                      <Pause className="h-3.5 w-3.5 text-[#F26430]" />
                       Pause
                     </>
                   )}
@@ -2125,15 +2202,15 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleCompleteFocus15}
-                  className="flex h-11 items-center gap-1.5 border-r border-[var(--hairline)] bg-[#A3B18A] px-4 font-mono-signal text-[10px] font-medium uppercase tracking-[0.12em] text-[#090908] hover:bg-[#ECEAE2]"
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-[10px] bg-[#5EA88A] px-4 text-[13px] font-medium text-[#0B0B0A] hover:opacity-90"
                 >
-                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <Check className="h-4 w-4" strokeWidth={2.4} />
                   Done
                 </button>
                 <button
                   type="button"
                   onClick={() => setFocus15NodeId(null)}
-                  className="flex h-11 items-center px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.12em] text-[#8E8B82] hover:bg-[#171714] hover:text-[#ECEAE2]"
+                  className="flex min-h-[40px] items-center rounded-[10px] px-3 text-[13px] font-medium text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]"
                 >
                   Exit
                 </button>
@@ -2141,117 +2218,168 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom-left monospace engine / mode readout */}
+          {/* Bottom-left subtle mono engine pill (desktop only) */}
           {!focus15NodeId && (
-            <div className="pointer-events-none fixed bottom-6 left-6 z-20 hidden sm:flex items-center gap-2 border border-[var(--hairline)] bg-[#090908] px-2.5 py-1">
+            <div className="pointer-events-none fixed bottom-5 left-5 z-20 hidden md:flex items-center gap-2 rounded-[9px] border border-[var(--hairline)] bg-[#1C1C1A]/90 px-3 py-1.5">
               <span
-                className="h-1.5 w-1.5"
-                style={{ backgroundColor: chaosView ? '#FF4F17' : '#A3B18A' }}
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: chaosView ? '#F26430' : '#5EA88A' }}
                 aria-hidden="true"
               />
-              <span className="font-mono-signal text-[10px] uppercase tracking-[0.14em] text-[#8E8B82]">
-                {chaosView ? 'Chaos Field' : `Engine: ${engine.toUpperCase()}`}
+              <span className="font-mono-signal text-[11px] text-[#9D9A91]">
+                {chaosView ? 'void view' : engine}
               </span>
             </div>
           )}
 
-          {/* Bottom-center sharp "+ ADD" quick bar */}
-          {!focus15NodeId && !chaosView && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex flex-col items-center gap-1.5 px-4">
-              {quickAddOpen && quickVoiceHint && (
-                <div className="pointer-events-auto border border-[var(--hairline)] bg-[#090908] px-3 py-1 font-mono-signal text-[10px] text-[#8E8B82]">
-                  {quickVoiceHint}
-                </div>
-              )}
-              {!quickAddOpen ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickAddOpen(true);
-                    setQuickVoiceHint(null);
-                    requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                  }}
-                  className="pointer-events-auto instrument-ghost-btn bg-[#090908] flex h-8 items-center gap-1.5 px-3.5 font-mono-signal text-[10px] uppercase tracking-[0.14em]"
-                  title="Or double-click empty drafting space to drop a slip"
-                >
-                  <Plus className="h-3 w-3 text-[#FF4F17]" />
-                  Add Slip
-                </button>
-              ) : (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleQuickAddNode();
-                  }}
-                  className="pointer-events-auto flex w-full max-w-[580px] flex-wrap items-center gap-1.5 border border-[var(--hairline-strong)] bg-[#121210] p-1.5 sm:flex-nowrap"
-                >
-                  <div className="flex items-center border border-[var(--hairline)] bg-[#090908]">
-                    {SIGNAL_KINDS.filter((k) => k !== 'signal').map((k) => {
-                      const active = quickAddKind === k;
-                      const isBlk = k === 'blocker';
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => setQuickAddKind(k)}
-                          title={KIND_LABEL_MAP[k]}
-                          className={`px-2 py-1 font-mono-signal text-[9.5px] uppercase tracking-[0.06em] transition-colors whitespace-nowrap ${
-                            active
-                              ? isBlk
-                                ? 'bg-[#FF4F17] text-[#090908]'
-                                : 'bg-[#ECEAE2] text-[#090908]'
-                              : 'text-[#8E8B82] hover:text-[#ECEAE2]'
-                          }`}
-                        >
-                          {KIND_CODE_MAP[k]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <input
-                    ref={quickAddInputRef}
-                    type="text"
-                    value={quickAddText}
-                    onChange={(e) => setQuickAddText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') setQuickAddOpen(false);
-                    }}
-                    placeholder="Type thought and press Enter…"
-                    className="min-w-[120px] flex-1 bg-transparent px-2 py-1 text-[13px] text-[#ECEAE2] placeholder-[#8E8B82]/55 outline-none"
-                    aria-label="Quick add thought"
-                  />
-                  <VoiceInputButton
-                    localOnly={localOnly}
-                    compact
-                    showModeToggle={false}
-                    onFinalText={(spoken) =>
-                      setQuickAddText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
-                    }
-                    onHint={setQuickVoiceHint}
-                  />
-                  <button
-                    type="submit"
-                    disabled={!quickAddText.trim()}
-                    className="instrument-primary-btn h-7 px-3 font-mono-signal text-[10px] font-medium uppercase tracking-[0.12em] disabled:opacity-40 whitespace-nowrap"
-                  >
-                    Add
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickAddOpen(false)}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
-                    aria-label="Close quick add"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </form>
-              )}
+          {/* Desktop bottom-center "+ Add thought" pill */}
+          {!focus15NodeId && !chaosView && !quickAddOpen && (
+            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 hidden md:flex justify-center px-4">
+              <button
+                type="button"
+                onClick={openQuickAdd}
+                className="pointer-events-auto warm-ghost-btn flex h-9 items-center gap-1.5 rounded-[10px] bg-[#1C1C1A]/95 px-4 text-[13px] font-medium"
+                title="Or double-click empty map space to drop a thought"
+              >
+                <Plus className="h-4 w-4 text-[#F26430]" />
+                Add thought
+              </button>
             </div>
           )}
         </>
       )}
 
-      {/* Saved Maps Shelf Drawer */}
+      {/* Quick Add Bar (Desktop floating pill / Mobile bottom sheet) */}
+      {phase === 'SIGNAL' && graph && quickAddOpen && !focus15NodeId && !chaosView && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-[#0B0B0A]/60 md:hidden"
+            onClick={() => setQuickAddOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex flex-col items-center gap-2 md:bottom-5 md:px-4">
+            {quickVoiceHint && (
+              <div className="pointer-events-auto rounded-[9px] border border-[var(--hairline)] bg-[#1C1C1A] px-3 py-1.5 text-[12px] text-[#9D9A91]">
+                {quickVoiceHint}
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleQuickAddNode();
+              }}
+              className="animate-sheet-up md:animate-none pointer-events-auto flex w-full flex-col gap-3 rounded-t-[20px] border-t border-[var(--hairline-strong)] bg-[#1C1C1A] p-4 pb-[max(20px,env(safe-area-inset-bottom))] md:max-w-[640px] md:flex-row md:items-center md:gap-2 md:rounded-[14px] md:border md:p-2 md:pb-2"
+            >
+              <div className="mx-auto -mt-1 h-1 w-10 rounded-full bg-[#F4F2EC]/20 md:hidden" aria-hidden="true" />
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-[10px] border border-[var(--hairline)] bg-[#141413] p-1 md:shrink-0">
+                {SIGNAL_KINDS.filter((k) => k !== 'signal').map((k) => {
+                  const active = quickAddKind === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setQuickAddKind(k)}
+                      className={`flex min-h-[34px] md:min-h-[28px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-[#F4F2EC] text-[#0B0B0A]'
+                          : 'text-[#9D9A91] hover:text-[#F4F2EC]'
+                      }`}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: KIND_COLOR_MAP[k] }}
+                        aria-hidden="true"
+                      />
+                      {KIND_LABEL_MAP[k]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-1 items-center gap-2">
+                <input
+                  ref={quickAddInputRef}
+                  type="text"
+                  value={quickAddText}
+                  onChange={(e) => setQuickAddText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setQuickAddOpen(false);
+                  }}
+                  placeholder="Write a thought…"
+                  className="min-w-0 flex-1 rounded-[10px] border border-[var(--hairline)] bg-[#141413] px-3 py-2.5 text-base md:border-0 md:bg-transparent md:px-2 md:py-1.5 md:text-[13.5px] text-[#F4F2EC] placeholder-[#9D9A91]/55 outline-none"
+                  aria-label="Quick add thought"
+                />
+                <VoiceInputButton
+                  localOnly={localOnly}
+                  compact
+                  showModeToggle={false}
+                  onFinalText={(spoken) =>
+                    setQuickAddText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
+                  }
+                  onHint={setQuickVoiceHint}
+                />
+                <button
+                  type="submit"
+                  disabled={!quickAddText.trim()}
+                  className="warm-primary-btn min-h-[42px] md:h-9 rounded-[10px] px-4 text-[13.5px] font-medium disabled:opacity-40 whitespace-nowrap"
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAddOpen(false)}
+                  className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]"
+                  aria-label="Close quick add"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </form>
+          </div>
+        </>
+      )}
+
+      {/* Mobile 4-item Bottom Navigation Bar (Map | List | + Add | More) */}
+      {phase === 'SIGNAL' &&
+        graph &&
+        !focus15NodeId &&
+        !chaosView &&
+        !selectedNodeId &&
+        !selectedEdgeId &&
+        !quickAddOpen && (
+          <MobileBottomNav
+            viewMode={viewMode}
+            onChangeViewMode={(next) => {
+              setViewMode(next);
+              setSelectedEdgeId(null);
+              setLinkMode(false);
+              setLinkSourceId(null);
+            }}
+            onOpenQuickAdd={openQuickAdd}
+            onOpenMore={() => setMoreSheetOpen(true)}
+          />
+        )}
+
+      {/* Mobile More Options Bottom Sheet */}
+      <MoreOptionsSheet
+        open={moreSheetOpen}
+        audioEnabled={audioEnabled}
+        isFullscreen={isFullscreen}
+        savedMapsCount={savedMaps.length}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onClose={() => setMoreSheetOpen(false)}
+        onOpenMaps={() => setMapsOpen(true)}
+        onOpenExport={() => setExportOpen(true)}
+        onStartEdit={handleStartEdit}
+        onToggleAudio={() => setAudioEnabled((a) => !a)}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      {/* Saved Maps Drawer / Mobile Sheet */}
       <MapsDrawer
         open={mapsOpen}
         maps={savedMaps}
@@ -2260,9 +2388,11 @@ export default function App() {
         onSelectMap={handleSelectSavedMap}
         onRenameMap={handleRenameSavedMap}
         onDeleteMap={handleDeleteSavedMap}
+        onBackupAll={handleBackupAllMaps}
+        onImportFile={handleImportBackupFile}
       />
 
-      {/* Export Drawer */}
+      {/* Export Drawer / Mobile Sheet */}
       <ExportDrawer
         open={exportOpen}
         graph={graph}
@@ -2270,17 +2400,18 @@ export default function App() {
         completedActionIds={completedActionIds}
         engine={engine}
         onClose={() => setExportOpen(false)}
+        onImportFile={handleImportBackupFile}
       />
 
-      {/* Keyboard Shortcuts Cheat-Sheet */}
+      {/* Shortcuts Sheet */}
       <ShortcutsOverlay open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      {/* Quiet sharp toast */}
+      {/* Warm subtle toast */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="animate-toast-rise pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 border border-[var(--hairline-strong)] bg-[#090908] px-4 py-2 font-mono-signal text-[10.5px] uppercase tracking-[0.08em] text-[#ECEAE2] whitespace-nowrap max-w-[92vw] truncate"
+          className="animate-toast-rise pointer-events-none fixed bottom-[calc(82px+env(safe-area-inset-bottom))] left-1/2 z-50 -translate-x-1/2 rounded-[10px] border border-[var(--hairline-strong)] bg-[#1C1C1A] px-4 py-2.5 text-[13px] text-[#F4F2EC] shadow-[0_8px_24px_rgba(0,0,0,0.4)] whitespace-nowrap max-w-[92vw] truncate md:bottom-20"
         >
           {toast}
         </div>

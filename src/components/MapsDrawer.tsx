@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, FolderOpen, Pencil, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Download, FolderOpen, Pencil, Trash2, Upload, X } from 'lucide-react';
 import type { SavedMapRecord } from '../utils/storage';
 
 interface MapsDrawerProps {
@@ -10,6 +10,8 @@ interface MapsDrawerProps {
   onSelectMap: (record: SavedMapRecord) => void;
   onRenameMap: (id: string, nextTitle: string) => void;
   onDeleteMap: (id: string) => void;
+  onBackupAll: () => void;
+  onImportFile: (file: File) => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -40,13 +42,19 @@ export function MapsDrawer({
   onSelectMap,
   onRenameMap,
   onDeleteMap,
+  onBackupAll,
+  onImportFile,
 }: MapsDrawerProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setEditingId(null);
+      setImportError(null);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -74,41 +82,104 @@ export function MapsDrawer({
     setEditingId(null);
   };
 
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportError(null);
+    setImporting(true);
+    try {
+      const result = await onImportFile(file);
+      if (!result.ok) {
+        setImportError(result.error);
+      }
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#090908]/70"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0B0B0A]/65 md:items-stretch md:justify-end"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="maps-drawer-title"
     >
       <div
-        className="animate-drawer-in flex h-full w-full max-w-[420px] flex-col border-l border-[var(--hairline-strong)] bg-[#121210]"
+        className="animate-drawer-in flex w-full max-h-[84dvh] flex-col rounded-t-[20px] border-t border-[var(--hairline-strong)] bg-[#1C1C1A] pb-[max(16px,env(safe-area-inset-bottom))] md:h-full md:max-h-none md:max-w-[420px] md:rounded-none md:rounded-l-[16px] md:border-t-0 md:border-l md:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-[#F4F2EC]/20 md:hidden" aria-hidden="true" />
         <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div className="min-w-0">
             <h2
               id="maps-drawer-title"
-              className="font-editorial text-[26px] leading-none text-[#ECEAE2]"
+              className="text-[19px] font-semibold tracking-[-0.015em] text-[#F4F2EC]"
             >
-              Saved <span className="italic">Index</span>
+              Saved Maps
             </h2>
-            <p className="mt-1 font-mono-signal text-[10px] uppercase tracking-[0.16em] text-[#8E8B82]">
-              {String(maps.length).padStart(2, '0')} / 15 local sheets
+            <p className="mt-0.5 text-[12.5px] text-[#9D9A91]">
+              {maps.length} of 15 stored in this browser
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="instrument-ghost-btn flex h-8 w-8 shrink-0 items-center justify-center text-[#8E8B82] hover:text-[#ECEAE2]"
+            className="warm-ghost-btn flex h-10 w-10 md:h-9 md:w-9 shrink-0 items-center justify-center rounded-[10px] text-[#9D9A91] hover:text-[#F4F2EC]"
             aria-label="Close saved maps"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
-        <div className="flex flex-1 flex-col gap-3 overflow-y-auto signal-scroll p-4">
+        {/* Backup & Import controls + honest browser storage notice */}
+        <div className="border-b border-[var(--hairline)] px-4 py-3 space-y-2.5 bg-[#181816]">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={onBackupAll}
+              disabled={maps.length === 0}
+              className="warm-ghost-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-[12.5px] font-medium whitespace-nowrap disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5 text-[#5EA88A] shrink-0" />
+              Backup All Maps (.json)
+            </button>
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => fileInputRef.current?.click()}
+              className="warm-ghost-btn flex min-h-[42px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-[12.5px] font-medium whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5 text-[#F26430] shrink-0" />
+              {importing ? 'Importing…' : 'Import JSON'}
+            </button>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleFileChange(e)}
+            className="sr-only"
+            aria-label="Import Void to Signal JSON file"
+          />
+
+          {importError && (
+            <p
+              role="alert"
+              className="rounded-[9px] border border-[#D96B6B]/35 bg-[#D96B6B]/10 px-3 py-2 text-[12px] leading-relaxed text-[#F4F2EC]"
+            >
+              {importError}
+            </p>
+          )}
+
+          <p className="text-[11.5px] leading-relaxed text-[#9D9A91]">
+            Saved in this browser — clearing site data or long inactivity in Safari can remove it. Download a Backup (.json) to keep maps permanently.
+          </p>
+        </div>
+
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto soft-scroll p-4">
           {pickUpCandidate && (
             <button
               type="button"
@@ -116,33 +187,33 @@ export function MapsDrawer({
                 onSelectMap(pickUpCandidate);
                 onClose();
               }}
-              className="flex w-full items-center justify-between gap-3 border border-[#A3B18A]/55 bg-[#A3B18A]/10 px-3.5 py-2.5 text-left transition-colors hover:border-[#A3B18A]"
+              className="flex min-h-[54px] w-full items-center justify-between gap-3 rounded-[12px] border border-[#5EA88A]/35 bg-[#5EA88A]/10 px-4 py-3 text-left transition-colors hover:border-[#5EA88A]/65"
             >
               <div className="min-w-0">
-                <div className="font-mono-signal text-[9.5px] uppercase tracking-[0.14em] text-[#A3B18A]">
-                  Pick up unfinished steps
+                <div className="text-[12px] font-medium text-[#5EA88A]">
+                  Continue where you left off
                 </div>
-                <p className="mt-0.5 truncate text-[13px] font-medium text-[#ECEAE2]">
+                <p className="mt-0.5 truncate text-[14px] font-medium text-[#F4F2EC]">
                   {pickUpCandidate.title}
                 </p>
               </div>
-              <span className="shrink-0 font-mono-signal text-[10.5px] text-[#A3B18A]">
-                {getActionStats(pickUpCandidate).unfinished} LEFT
+              <span className="shrink-0 font-mono-signal text-[12px] text-[#5EA88A]">
+                {getActionStats(pickUpCandidate).unfinished} left
               </span>
             </button>
           )}
 
           {maps.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
-              <FolderOpen className="h-6 w-6 text-[#8E8B82]/50" />
-              <p className="text-[13.5px] font-medium text-[#ECEAE2]">Archive empty</p>
-              <p className="max-w-[240px] font-mono-signal text-[10.5px] leading-relaxed text-[#8E8B82]">
-                Organized sheets are stored automatically in this browser.
+              <FolderOpen className="h-6 w-6 text-[#9D9A91]/55" />
+              <p className="text-[14.5px] font-medium text-[#F4F2EC]">No saved maps yet</p>
+              <p className="max-w-[260px] text-[13px] leading-relaxed text-[#9D9A91]">
+                Every organized map is saved automatically on this device, or import a JSON backup above.
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-[var(--hairline)] border-y border-[var(--hairline)]">
-              {maps.map((record, idx) => {
+            <ul className="space-y-2">
+              {maps.map((record) => {
                 const isActive = record.id === activeMapId;
                 const stats = getActionStats(record);
                 const isEditing = editingId === record.id;
@@ -150,14 +221,13 @@ export function MapsDrawer({
                 return (
                   <li
                     key={record.id}
-                    className={`transition-colors ${
-                      isActive ? 'bg-[#171714] border-l-2 border-l-[#FF4F17]' : 'hover:bg-[#171714]/60'
+                    className={`rounded-[12px] border transition-colors ${
+                      isActive
+                        ? 'border-[#F26430]/50 bg-[#23221F]'
+                        : 'border-[var(--hairline)] bg-[#161614] hover:border-[var(--hairline-strong)]'
                     }`}
                   >
-                    <div className="flex items-start gap-2.5 px-3 py-3">
-                      <span className="mt-0.5 font-mono-signal text-[10px] text-[#8E8B82]">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
+                    <div className="flex items-center gap-2 px-3.5 py-3">
                       <button
                         type="button"
                         onClick={() => {
@@ -170,7 +240,7 @@ export function MapsDrawer({
                       >
                         {isEditing ? (
                           <div
-                            className="flex items-center gap-1.5"
+                            className="flex items-center gap-2"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <input
@@ -189,35 +259,47 @@ export function MapsDrawer({
                               }}
                               onBlur={() => commitRename(record.id)}
                               maxLength={60}
-                              className="w-full border border-[#FF4F17] bg-[#090908] px-2 py-1 text-[13px] font-medium text-[#ECEAE2] outline-none"
+                              className="w-full rounded-[8px] border border-[#F26430] bg-[#141413] px-2.5 py-1.5 text-base sm:text-[13.5px] font-medium text-[#F4F2EC] outline-none"
                               aria-label="Rename saved map"
                             />
                             <button
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => commitRename(record.id)}
-                              className="flex h-7 w-7 shrink-0 items-center justify-center bg-[#ECEAE2] text-[#090908]"
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#F4F2EC] text-[#0B0B0A]"
                               aria-label="Confirm rename"
                             >
-                              <Check className="h-3.5 w-3.5" />
+                              <Check className="h-4 w-4" />
                             </button>
                           </div>
                         ) : (
                           <>
-                            <p className="truncate text-[13.5px] font-medium text-[#ECEAE2]">
-                              {record.title}
-                            </p>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-signal text-[10px] text-[#8E8B82]">
-                              <span>{formatRelativeTime(record.updatedAt)}</span>
-                              <span>{String(record.graph.nodes.length).padStart(2, '0')} slips</span>
-                              {stats.total > 0 && (
+                            <div className="flex items-center gap-2">
+                              {isActive && (
                                 <span
-                                  className={
-                                    stats.done === stats.total ? 'text-[#A3B18A]' : 'text-[#ECEAE2]/75'
-                                  }
-                                >
-                                  {stats.done}/{stats.total} cleared
-                                </span>
+                                  className="h-1.5 w-1.5 rounded-full bg-[#F26430] shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <p className="truncate text-[14.5px] font-medium text-[#F4F2EC]">
+                                {record.title}
+                              </p>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#9D9A91]">
+                              <span>{formatRelativeTime(record.updatedAt)}</span>
+                              <span>·</span>
+                              <span className="font-mono-signal">{record.graph.nodes.length} items</span>
+                              {stats.total > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span
+                                    className={`font-mono-signal ${
+                                      stats.done === stats.total ? 'text-[#5EA88A]' : 'text-[#F4F2EC]/80'
+                                    }`}
+                                  >
+                                    {stats.done}/{stats.total} done
+                                  </span>
+                                </>
                               )}
                             </div>
                           </>
@@ -225,7 +307,7 @@ export function MapsDrawer({
                       </button>
 
                       {!isEditing && (
-                        <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                        <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -233,11 +315,11 @@ export function MapsDrawer({
                               setEditingId(record.id);
                               setDraftTitle(record.title);
                             }}
-                            className="flex h-7 w-7 items-center justify-center text-[#8E8B82] hover:bg-[#090908] hover:text-[#ECEAE2]"
+                            className="flex h-10 w-10 md:h-8 md:w-8 items-center justify-center rounded-[8px] text-[#9D9A91] hover:bg-[#262622] hover:text-[#F4F2EC]"
                             aria-label={`Rename ${record.title}`}
                             title="Rename"
                           >
-                            <Pencil className="h-3 w-3" />
+                            <Pencil className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
@@ -245,11 +327,11 @@ export function MapsDrawer({
                               e.stopPropagation();
                               onDeleteMap(record.id);
                             }}
-                            className="flex h-7 w-7 items-center justify-center text-[#8E8B82] hover:bg-[#FF4F17]/15 hover:text-[#FF4F17]"
+                            className="flex h-10 w-10 md:h-8 md:w-8 items-center justify-center rounded-[8px] text-[#9D9A91] hover:bg-[#D96B6B]/14 hover:text-[#D96B6B]"
                             aria-label={`Delete ${record.title}`}
                             title="Delete"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
